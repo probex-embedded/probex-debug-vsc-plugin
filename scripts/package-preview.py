@@ -118,7 +118,7 @@ def build(platform="linux-x64"):
         raise SystemExit("Missing built-in Insight engine: run scripts/bundle-debug.py")
     entries = ["package.json", "package.nls.json", "package.nls.zh.json", pkg["main"],
                "LICENSE", "MARKETPLACE.md", "README.md", "CHANGELOG.md", "THIRD_PARTY.md",
-               "docs/USER_GUIDE.md"]
+               "docs/USER_GUIDE.md", "docs/portability/README.md", "docs/acp.md"]
     files = {ROOT / name for name in entries}
     for pattern in ["native/**/*", "docs/marketplace/*.png", "prototype/assets/*"]:
         files.update(p for p in ROOT.glob(pattern) if p.is_file() and not p.is_symlink())

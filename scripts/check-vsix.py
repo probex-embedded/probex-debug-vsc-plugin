@@ -58,9 +58,13 @@ def check(platform, backend=None):
         expected.discard("native/standalone.cjs")
         assert "prototype/demo-peripherals.js" not in entries
         assert expected == {f for f in entries if f.startswith("native/")}
+        # Only relative links are rewritten to versioned repository assets.
+        external = set(re.findall(r"\]\((https://[^)]+)\)", (ROOT / "MARKETPLACE.md").read_text(encoding="utf-8")))
         for page in ("extension/README.md", assets["Microsoft.VisualStudio.Services.Content.Details"]):
             for link in re.findall(r"\]\(([^)]+)\)", z.read(page).decode()):
                 if page != "extension/README.md":
+                    if link in external:
+                        continue
                     assert link.startswith("https://")
                     link = link.split("/v" + package["version"] + "/", 1)[1]
                 assert link in entries or any(name.startswith(link + "/") for name in entries), link
