@@ -1,384 +1,104 @@
-# ProbeX Debug · 0.1.0 Public Preview
+# ProbeX Debug for VS Code
 
-Debug embedded C and C++ in VS Code with ProbeX. Follow a breakpoint from source to disassembly, inspect variables and registers, and compare live signals with RTOS events. The debugger runs locally without an external GDB server.
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-**Windows x64 · Linux x64 · VS Code 1.85+**。调试运行时、ELF / DWARF 引擎、反汇编和设备目录随扩展安装。构建固件仍使用工程自己的工具链。Windows 需要 WinUSB，Linux 需要探针的 USB 访问权限。按扩展主机平台选择 VSIX。
+**Debug embedded C and C++ firmware natively in VS Code with ProbeX.**  
+Follow a breakpoint from source to disassembly, inspect CPU registers, SVD peripherals, memory, and RTOS state, and capture live oscilloscope waveforms, SEGGER RTT, SWO, and SystemView timelines. The ProbeX runtime and Insight ELF/DWARF engine ship with the extension—no external GDB server required.
 
-[使用手册 / User guide](docs/USER_GUIDE.md) · [Marketplace](MARKETPLACE.md) · [更新记录](CHANGELOG.md)
+**0.1.0 Public Preview** · **VS Code 1.85+** · **English & 简体中文** · **Linux / Windows / macOS**
 
-## 第一次调试
+> [User Guide](docs/USER_GUIDE.md) · [Marketplace Overview](MARKETPLACE.md) · [Changelog](CHANGELOG.md) · [Target Support & Portability](docs/portability/README.md) · [ACP Integration](docs/acp.md)
 
-1. 在扩展视图的「…」中选择「从 VSIX 安装」。打开工程文件夹，确认工程可信后连接探针和已供电的目标板。
-2. 按 F1，运行 **ProbeX: 仅附加到运行中的程序** 或 **ProbeX: 下载并调试**。选择探针序列号、目标和内核。仅附加可不提供 ELF，不自动暂停或下载。下载会改写目标，选择当前工程生成的 ELF。
-3. 要调试源码，请使用与固件一致、含调试信息的 ELF。按 F9 设置断点，F5 继续，F10 单步跳过，F11 单步进入，Shift+F5 结束。仅附加时先手动暂停，才会启用暂存断点。
-4. 在原生 Watch 中输入变量或表达式。左侧查看 SVD 外设，右侧查看核寄存器。底部 ProbeX 面板提供内存、RTT、示波器和时间线入口。
+![HPM5151 stopped at main.c line 75 with linked disassembly and RISC-V registers](docs/marketplace/breakpoint.png)
 
-## 支持范围和常见问题
+---
 
-- Cortex-M 与 RISC-V 的支持范围以设备目录、内核和探针固件为准。支持连接不代表具备该器件的 Flash 算法。下载依据 ELF 加载段和目标内存映射。
-- **找不到探针**。检查 USB 权限、驱动、线缆和供电，结束占用同一探针的会话，再重新选择探针。
-- **连接中断**。重新接入原探针，使用「按上次配置重新附加」。若没有保存配置，使用「仅附加到运行中的程序」。中断时无法保证目标状态或 Flash 补丁已恢复。若怀疑仍有补丁，核对目标并在允许覆盖时重新下载原固件。
-- **断点为空心或没有源码**。检查 ELF、编译优化及源码路径。编译机与当前目录不同时配置 `sourceFileMap`。
-- **RTT 或时间线为空**。确认固件正在运行、相应通道已初始化，且固件确实输出 RTT 或 SystemView 事件。运行中读取还需目标支持相应访问路径。
-- AI 协作可选。使用前确认模型服务及允许共享的源码、变量和内存范围。普通调试无需模型账号。
+## Highlights
 
-[BSD-3-Clause](LICENSE) · [版本说明](CHANGELOG.md) · [第三方声明](THIRD_PARTY.md)
+- **Source-to-Instruction Debugging**  
+  Press **F9** to set breakpoints (hardware, conditional, hit-count, logpoints, function, data watchpoints, and automatic Flash software breakpoints when hardware slots fill up). View side-by-side **Mixed** source and disassembly, step by line (**F10** / **F11**) or by single instruction, and evaluate DWARF expressions in Watch and hover popups.
+- **Multi-Core SWD & Hardware Fault Catching**  
+  Attach to multiple Cortex-M cores on the same probe and switch contexts directly from VS Code's **Call Stack**. Enable `"catchFaults": true` on supported Cortex-M targets to catch HardFaults, inspect exception status registers, and jump to the faulting instruction.
+- **Non-Intrusive Attach & Reattach**  
+  Use **Attach to Running Target** to connect without flashing, resetting, or halting the CPU. Load ELF symbols on demand, read memory and RTT live on supported targets, and recover from USB disconnects with **Reattach to Last Target**.
+- **Built-In Live Instruments**  
+  - **CPU Registers & SVD Peripherals**: Compare changes between stops, inspect bitfields and enums, and load custom CMSIS-SVD files.
+  - **Multiple Memory Views**: Open independent memory editors with 8/16/32-bit integer and Float32 views, endianness toggle, baseline diffing, and binary/hex export.
+  - **Oscilloscope & Periodic Sampling**: Probe-timed multi-channel variable sampling with freeze, reference overlay, edge trigger, cursors, and CSV/VCD export.
+  - **SEGGER RTT, SWO & SystemView Timeline**: Live RTT consoles, passive SWO/ITM recording, and interactive `.svdat` timeline analysis with A/B interval measurements.
+  - **RTOS Awareness**: Inspect tasks/threads, saved stack frames, sync objects, and timers (FreeRTOS, RT-Thread, ThreadX, µC/OS-III).
+- **Local CMSIS-Pack & Init Scripts**  
+  Point `launch.json` at a local `.pack` / `.pdsc` file for memory maps, SVD, and FLM flash loaders, with optional `initScript` and `postResetScript` sequences—no Keil or external script runtime required.
+- **Optional AI Collaboration**  
+  Standard debugging works completely offline without any AI account. Optionally share selected stops, source snippets, or timeline intervals with VS Code language models (`#probeX`) or an external ACP agent (`probex.acpCommand`).
 
-## 界面语言 / Language
+![Pinned Mixed view at sample_tick with PC and Step controls](docs/marketplace/toolbar.png)
 
-按 F1 运行 **ProbeX: Language / 界面语言**，选择「跟随 VS Code」「简体中文」或「English」。也可以在调试配置页右上角选择，或点击状态栏地球图标旁的 **中** / **EN** 直接切换。设置 `probex.language` 支持 `auto`、`zh-CN` 和 `en`。
+---
 
-无需重启或重新附加。切换时保留 ELF 位置、已读寄存器、内存对照、采样窗口和未发送的草稿。源码、符号、SVD 说明、终端输出、用户笔记及已收到的模型回复保持原文。VS Code 的菜单、原生面板标题、静态设置说明与 `launch.json` 提示由编辑器的显示语言决定。
+## Quick Start
 
-Press F1 and run **ProbeX: Language / 界面语言**. Choose **Follow VS Code**, **简体中文** or **English**. The globe in the status bar switches between English and Simplified Chinese without a restart or a new debug session. You can also use the selector in Debug Setup. VS Code controls its own interface language and static extension metadata.
+1. **Install the Extension**  
+   Install the VSIX matching your host platform via **Extensions → `...` → Install from VSIX…**.
+   - **Windows**: Requires WinUSB driver for the probe.
+   - **Linux**: Requires USB access permissions (e.g. `udev` rules) for the probe.
+   - **macOS**: Uses native IOKit via `nusb` (no `libusb` required).
+2. **Connect & Open Project**  
+   Connect your ProbeX probe to a powered target board, open your firmware project in VS Code, and trust the workspace.
+3. **Start Debugging**  
+   Press **F1** and run:
+   - **ProbeX: Attach to Running Target** — connect without halting or flashing; ELF is optional and can be loaded later.
+   - **ProbeX: Program and Debug** — program the target according to the ELF `PT_LOAD` segments and target memory map, then start debugging.
+4. **Switch UI Language Anytime**  
+   Run **ProbeX: Language / 界面语言** (or click **中 / EN** in the status bar) to switch between **Follow VS Code**, **English**, and **简体中文** without restarting the session.
 
-Open **Run and Debug → Peripherals** on the left. Search by register name, field, address or the original wording in the SVD. Expand a register to see its fields. Select a field to highlight the matching bits in **Fields & Changes** below. The extension keeps register descriptions, field descriptions and named values in the language of the file. Opening or searching a description does not read the target. Use the read button for one hardware read. The right sidebar shows CPU registers from the latest stop, followed by **Chat · Debug Notes**.
+![Titan Mini with Cortex-M33 selected and both cores in Call Stack](docs/marketplace/multicore.png)
 
-## 常用调试命令
+---
 
-在 VS Code 命令面板中输入 `ProbeX`。以下操作复用当前调试会话。
+## `launch.json` Examples
 
-- **复位目标**保持原来的运行或暂停状态。**复位并暂停**和**复位并运行**明确指定复位后的状态。三者都不重新下载 ELF。纯 RAM 工程复位后的入口由芯片启动方式决定，需要重新装载时请使用重启调试。
-- **运行到光标**在暂停时使用，按当前行的 DWARF 语句位置设置临时断点。显式断点仍可提前中断。硬件槽不足时改用单步，远距离运行可能较慢。
-- **构建并重启调试**用于下载调试。已有 `preLaunchTask` 时沿用 VS Code 重启流程，否则使用工作区的默认构建任务或选择一个构建任务。可用 `tasks.json` 调用项目现有的 CMake 或 Make。编译工具链由项目提供。推荐在 `launch.json` 的 `elf` 中写工作区相对路径，也可填 `auto`，构建后首次发现多个 ELF 时选择一次。
-- **在新编辑器中打开内存**可多次执行，每个窗口独立翻页、选择格式、固定基准和导出。输入地址、ELF 符号或暂停时的表达式，例如 `$sp + 16`。内存窗口显示最近一次读取的数据，切换停机现场后请按刷新重新读取。
-- **按上次配置重新附加**恢复探针、目标和符号选择。仅附加不自动暂停、下载或恢复采集。关闭记忆后不保存本次选择。
-
-关联缺失源码时，选择同名文件可一并定位同目录的源码。项目显式配置的 `sourceFileMap` 优先。Watch、局部变量和源码悬停沿用所选栈帧的 DWARF 类型。可悬停查看 `buffer[i + 1].value`，也可选中表达式后悬停。表达式由内置 Insight 求值器解析，不执行目标函数。
-
-## 从源码排查问题
-
-下载调试和仅附加都遵循 VS Code 的 `debug.openDebug` 设置。左侧「运行和调试」提供变量、监视、调用栈、断点和外设。点击活动栏的 ProbeX 图标可切换到目标和 ELF 导航。右侧的 ProbeX 视图上方是寄存器，下方是 Chat 和调试记录。两项可以独立折叠，拖动分隔线调整高度。底部提供监测和分析。编辑器和调试操作沿用 VS Code。Ctrl+Shift+E 打开资源管理器，Ctrl+Shift+D 返回「运行和调试」。扩展保留当前配色，也可选择 **ProbeX Midnight** 主题。
-
-1. **找到读写位置**　在文件与符号栏搜索函数，按 Enter 打开。工作区文件与外部 SDK 源码分组显示。点击源码行查看对应的多条指令，点击指令返回源码。仅附加时标记的是浏览位置。
-2. **跟踪变量**　在源码里右击可采样的 RAM 全局变量，选择 **ProbeX: 添加到示波器** 或 **ProbeX: 在内存中查看**。在 ProbeX 侧栏选择「源码与符号 → 数据」，可以按名称或地址定位符号。这里只列出地址，点击才在底部读取附近的内存。新工程默认没有采样通道。在示波器或周期采样中点击“选择通道”，按名称或地址搜索当前 ELF 的 RAM 变量。启用记忆时，同一工作区、探针、板型、核和同一份 ELF 会恢复你选过的通道。切换通道后保留采样率、点数和调试会话，停止旧通道的连续采集。
-3. **比较前后读数**　在内存中固定基准，刷新后按 F7 或 Shift+F7 跳转到相邻变化。示波器可以冻结显示、浏览最近 32 窗，用虚线叠加相同配置的参考窗。冻结不会中断后台采集。通道量程相差太大时会自动分轨，点击分轨按钮可切回共用纵轴。切换显示不会更改原始采样。
-4. **记下现场**　在右侧 **Chat · 调试记录** 中写笔记，或从源码、汇编、变量、内存、CPU 寄存器、外设、RTT 和波形中摘录数据。点击位置可返回源码。点击波形窗口号可回看仍在缓存中的窗口，更换通道后可查看已保留窗口的原始 CSV。重连时按工作区、探针、板型、核和 ELF 恢复笔记及摘录摘要，历史记录默认不参与提问。右栏关闭后可运行 **ProbeX: 打开调试记录**。
-
-## 暂停时修改数值
-
-在 VS Code 的变量或监视窗口中选择“设置值”。局部变量按所选栈帧和当前指令的 DWARF 位置写入。调用者栈帧可以修改有明确 RAM 地址的变量。寄存器只允许在当前执行帧中修改。保存的任务现场、已优化掉的值和没有独立存储位置的计算结果只读。
-
-调试控制台也支持以下命令。名称、地址和可写位以当前工程及处理器为准。修改 PC 会改变下次继续执行的位置。特殊寄存器显示写入后回读的实际值。
-
-- `set sum = -12` 修改当前帧的局部变量。
-- `set ptr->delta = sum + 3` 将表达式结果写入指针指向的结构体成员。
-- `set samples[index] = 42` 修改一个数组元素。
-- `set $basepri = 0x40` 修改支持 BASEPRI 的 Cortex-M 内核的优先级屏蔽值。
-- `set $mie = $mie | 0x80` 修改 RISC-V 的机器模式中断使能位。
-
-- `set $r0 = 42` 修改 Cortex-M 寄存器。RISC-V 可用 `set $a0 = 42`。
-- `set gain = 0.75` 按 ELF 中的类型修改变量。
-- `set *0x20000000 = 0x1234` 向指定 RAM 地址写入一个 32 位小端整数。
-- `set @PORT.CTRL.EN = 1` 根据已加载的 SVD 修改普通读写位域。整寄存器命令 `set @PORT.CTRL = 1` 会直接写入整寄存器，包括具有写入副作用的位。返回值表示写入的数据。
-
-## 用寄存器别名跟踪传参
-
-右侧寄存器栏标出当前调用约定。按编号或别名筛选，输入 `$` 前缀可精确查找。在 VS Code 的“监视”和“调试控制台”里，对寄存器使用 `$` 前缀，避免与同名 C 变量混淆。选择较早的调用帧不会把当前寄存器当成历史值。
-
-| 当前内核 | 整数参数寄存器 | 在监视中查看第一个 32 位整数参数 |
-| --- | --- | --- |
-| Cortex-M · AAPCS32 | `r0–r3` 对应 `a1–a4` | `$r0` 或 `$a1` |
-| RV32 · RISC-V psABI | `x10–x17` 对应 `a0–a7` | `$x10` 或 `$a0` |
-
-Cortex-M 还可查找 `v1–v8`、`ip` 和 `sp/lr/pc`。`r9` 的备选名称有 `sb` 和 `tr`，`r11` 有 `fp`，具体用途取决于平台和编译选项。输入 `$a0` 时，Cortex-M 视图会提示从 `a1` 开始。
-
-想看 `worker(uint32_t n)` 收到什么值，可在调用行按 F9，停下后按 F11 进入函数。调用行的第一条指令可能还没装载参数。刚进函数时可看 `$a1` 或 `$a0`，随后参数寄存器可能被复用。等编译器建立栈帧并保存参数后，再用局部变量窗口和 `n` 交叉检查。
-
-## 对照两次停机
-
-在右侧「寄存器」按名称、别名、数值或位域筛选。HEX、DEC、BIN 切换进制。「紧凑」切换网格和单列，Δ 只看有变化的寄存器。点击一项，底部打开「位域与对比」。左边只列发生变化的寄存器，右边显示选中值和按位对照，当前值在上，对照值在下。首次停机只显示当前值。按图钉将该读数和停机编号加入下方调试记录，点关闭回到原仪表。命令 **ProbeX: 显示 CPU 寄存器** 可重新打开右上视图。
-
-继续运行后会标明上次停机编号。刚附加时没有停机数据，打开寄存器不会触发暂停。内存中的同名变量仍由原生变量、监视和底部变量监测处理。
-### 外设寄存器与 SVD
-
-打开左侧「运行和调试 → 外设」，或运行 **ProbeX: 查看外设寄存器（SVD）**。默认使用设备目录里的 SVD，也可从文件夹按钮打开项目自己的 `.svd` 或 `.xml` 文件。
-
-- 按外设名、寄存器名、位域、地址或说明原文查找。用空格组合关键词。展开寄存器可以看到简介和位域，鼠标悬停可看完整说明。
-- 点击寄存器或位域，底部「位域与对比」显示寄存器介绍、访问属性、位图、位域说明和枚举。点位图可定位到对应位域，长说明可展开全文。切换中英文时保留 SVD 原文、换行和数值标识。
-- 同一位域的读、写含义可能不同。文件按 `usage` 分别定义时，详情中分开显示。当前值只匹配可读的枚举。文件没有提供的说明或复位值会留空或标明缺失。
-- 导入时按 XML 的字节序标记和编码声明解码。没有声明时默认使用 UTF-8。导入失败仍可浏览上一次成功打开的目录。
-- 未读的值显示为「—」。浏览说明、搜索、切换语言和回看记录都使用本地数据。只有点击读取按钮才会访问目标。连续两次读取后可以比较变化。
-
-## 离线查看 ELF 和定位源码
-
-在资源管理器中右击 `.elf`、`.axf` 或 `.out` 文件，选择 **ProbeX: 离线查看 ELF**。扩展按文件架构打开反汇编，不连接探针。在受限模式下只自动关联工作区内的源码。可以按 C++ 函数签名或原始符号搜索重载函数。
-
-编译机和本机的目录不同时，可以在 `launch.json` 的调试配置中设置 `sourceFileMap`。同一套目录也可在工作区设置 `probex.sourceFileMap` 中复用。受信任的工作区按目录边界优先匹配最长前缀，同一前缀优先使用调试配置。下例把构建机的应用与 SDK 分别对应到两处本地目录。
-
-```json
-{
-  "sourceFileMap": {
-    "/build/project": "${workspaceFolder}/app",
-    "D:/build/hpm_sdk": "../hpm_sdk"
-  }
-}
-```
-
-原生编辑器、F9、调用栈和混排使用同一条映射。没有匹配规则时，扩展会查找工作区副本和本地 DWARF 绝对路径。发现多份同名文件无法判断，或明确指定的路径已经失效时，可从混排手动选择「关联源码…」。
-
-## 保存与复查现场
-
-在下方仪表的状态按钮或右侧记录区打开 JSON 快照，点击保存，或运行 **ProbeX: 保存调试快照…**。保存的是打开快照时已缓存的内容，可能包含本地路径、源码、内存、日志和原始波形。分享前请检查内容。
-
-在资源管理器右击 `.probex.json`，选择 **ProbeX: 打开调试快照**。历史视图按文件里实际保存的数据提供以下选项。
-
-- **示波器和周期采样**　查看保存时的最新窗口与已引用窗口，移动游标、缩放、切换分轨、查看原始采样表或导出 CSV 和 VCD。快照中的统计值从原始点重新计算。
-- **寄存器**　对照本次与上次停机，展开 CSR 字段，筛选发生变化的值。运行中的快照使用最近的历史停机记录。仅附加且未暂停时没有寄存器。
-
-复查不会读取板卡或自动打开快照中记录的路径。没有波形或停机记录时直接显示原始 JSON。
-
-## 记录和回放
-
-打开命令面板，运行 **ProbeX: 记录示波器、SWO 或 SystemView**，选择格式和新的本地文件。用进度通知的取消按钮结束记录并保存。**ProbeX: 打开采集记录** 可在断开探针后回放。
-
-| 格式 | 开始条件 | 回放内容 |
-| --- | --- | --- |
-| `.pxscope` | 在示波器中启动连续采样后开始记录 | 按时间和窗口编号选择记录段，在原有示波器中切换窗口、查看原始点或导出。每个窗口有独立的时间轴，窗口间可能有空档。停止采样或重启调试会结束记录 |
-| `.swo`、`.itm` | 采集使用空闲探针和已输出 SWO 的目标。连接 SWO 引脚并输入实际波特率。接收器不会替你修改目标的时钟或引脚 | 在输出面板的 ProbeX · Trace 中查看 ITM 文本、DWT PC 样本和溢出标记 |
-| `.svdat` | 运行中的固件须提供 SysView RTT 上行通道和可解析的 RTT 控制块。成对通道按 SystemView 协议停止旧记录、排空、启动新记录，结束时发送停止命令。只有上行时接收正在输出的原始流 | 实时显示和回放任务、嵌套 ISR、空闲区间及丢失计数。没有同步序列或 INIT 的记录可能不完整 |
-
-在底部 **ProbeX → 时间线** 打开中央编辑区，无需识别 RTOS。离线打开 `.svdat`，或在目标运行时选择 **录制**。取消实时跟随只冻结视窗。**清屏** 从当前时刻重新显示，**恢复全程** 可回看清屏前的数据。**停止录制** 保存文件，不暂停 CPU。关闭时间线后仍可从进度通知停止后台录制。**CSV** 导出全部已归档事件。
-
-拖动概览平移，拖动边缘调整范围。Ctrl/Cmd + 滚轮缩放。大范围按时间占比聚合，事件列表按页筛选。放大到明细后点击片段定位事件。选择 **测量** 后在图或事件表中放置 A、B，统计覆盖全部轨道，包含起点、不含终点。执行时长只统计完整的任务调度片段和中断调用，扣除嵌套中断。调度间隔极差按相邻运行起点计算。非空闲占比按已观测的非空闲时间除以区间长度计算，数据缺口不会被补齐。
-
-实时会话可将区间引用到 AI，离线回放可复制区间摘要。已停机时，点击区间统计中的任务链接，可定位同一现场中名称和 TCB 地址均匹配的任务，PC 有映射时联动源码。当前停机现场不能还原录制时的调用栈。
-
-SystemView 会消耗所选二进制通道的数据，普通 RTT 文本通道独立工作。需要 CPU 本地地址转换的 RTT 当前只支持预览。SWO 采集需要独立使用探针。两个平台的 VSIX 都内含被动接收程序，开发者可用 `python3 scripts/build-swo.py linux-x64` 或 `win32-x64` 从 ProbeX 源码重新生成。
-
-## 可选的模型协作
-
-右栏底部可以选择 VS Code 提供的模型，首次使用可能需要在 VS Code Chat 中登录授权。写笔记、摘录、复制和回看都在本地进行。主动发送问题时，扩展会附上勾选的记录、同一模型最近三轮问答、附近源码和调试摘要，可能包含已读取的部分内存、RTT 文本和波形统计。模型没有调试控制权限。选择 **本地快照** 可离线使用规则分析。
-
-在 VS Code Chat 中使用 `#probeX` 可读取详细缓存快照及原始采样点。默认使用 VS Code 的模型接口。可在用户设置中用 `probex.acpCommand` 配置已有的 ACP 代理，或使用其他扩展注册的[适配器](docs/acp.md)。选择 ACP 并发送问题后，问题和现场摘要会交给该代理。
-
-## 设备和工程
-
-扩展按所选目标核使用 RISC-V JTAG 或 Cortex-M SWD。设备目录和各项验证的范围见[目标适配记录](docs/portability/README.md)。每个会话控制一个核。
-
-**选择 RISC-V 目标**　HPM 板卡沿用 Insight 的板级内存表，12 款板卡、10 款芯片已做离线验证。下载会检查 JTAG ID、探针和调试核。不同板卡可能共用同一 ID，Flash 容量仍取自所选板型。仅附加可以选择各 Hart，下载使用目标的启动核。
-
-**选择 Cortex-M 目标**　点击“搜索全部目标…”，输入芯片、开发板、厂商或内核名。选定处理器后，扩展按目录确定指令集、内存映射和 SWD 访问端口（AP）。支持直连的目标可选择“仅附加”或“下载并调试”。需要专用连接脚本等尚未接入操作的目标保留离线浏览。单独选择芯片时，不推断板载外部存储器。
-
-**复位下连接**　某些程序启动后立即进入低功耗状态，普通 SWD 连接可能无法访问处理器。确认接好 nRESET 后，在 Cortex-M 的“下载并调试”页勾选“复位下连接”，也可在启动配置中设置 `"connectUnderReset": true`。这会在接入目标时拉低复位引脚，释放时捕获复位向量。默认关闭，要求独占探针。仅附加不会执行这一步。
-
-例如，使用 ProbeX Lite 连接 Titan Mini，选择 CPU0 · Cortex-M85 · AP0 和与板上程序对应的 ELF。调试时钟默认 5 MHz。仅附加时，点击源代码行即可定位 Thumb 指令。要读取核寄存器或执行单步，需要主动暂停。
-
-**同时调试两个 Cortex-M 核**　在同一个 VS Code 窗口再次选择“仅附加到运行中的程序”，保留原探针、目标和时钟，选择不同访问端口上的另一个核和对应的 ELF。例如 Titan Mini 的 CPU1 · Cortex-M33 · AP2。目标程序需先启动副核。扩展不会在附加时唤醒它。点击原生调用堆栈中的会话或栈帧，可分别查看核寄存器、Watch、源码和汇编。结束一个会话后，另一个核仍可调试。下载和复位需要独占探针。
-
-启用记忆后，配置页分别记住每支 USB 探针、开发板、目标核和 ELF 的选择。首次配置时只会自动选中唯一可用的探针。选择开发板会带出匹配芯片，芯片有多种板型时需要指定所用的板。可在 `launch.json` 里预选目标。以下是一个双核板的附加示例，确认后使用本地 ELF 解析符号、反汇编和内存地址。
+### Attach to a Running Target
 
 ```json
 {
   "type": "probex",
   "request": "attach",
-  "name": "ProbeX · Hart 1",
+  "name": "ProbeX · Attach",
+  "hardware": true,
+  "probe": "PXOB-XXXXXXXX",
   "board": "hpm6750evk2",
   "hart": 1,
   "elf": "${workspaceFolder}/build/output/demo.elf"
 }
 ```
 
-## 真机启动
-
-已有工程可以在 `launch.json` 的 ProbeX 配置中填写 `hardware: true`、`board` 和 `probe`。多核目标还可指定 `coreId`。下载调试需要 `elf`，可用 `stopAt` 指定停机函数，空字符串表示从 ELF 入口开始。仅附加允许稍后再加载符号。用 `svdFile` 指定本地外设描述，相对路径从工作区目录解析。启用记忆时，从外设栏选择的 SVD 按设备和内核保存，说明沿用文件原文。
-
-同一路径重新编译后，重启调试会读取新 ELF，重新查找全局变量、数据断点、实时变量和示波器通道。已删除的变量不会按旧地址继续读取。纯地址指令断点只适用于原来的程序布局。支持 zlib 压缩的 DWARF 节和 GNU `.zdebug_*`，解压只用于本地调试索引。
-
-安装对应平台的 VSIX。在工程中打开 **ProbeX: 配置探针、设备与 ELF**，选择探针、芯片、开发板、目标核和程序文件。也可在资源管理器中右击 ELF 打开配置。首次使用默认 **仅附加**。选择 ELF 只会解析本地文件。要改写目标，明确选择 **下载并调试**。两种操作在命令面板、配置页和 `launch.json` 中分别对应 `attach` 与 `launch`。
-
-### 用内存映射看懂下载范围
-
-选定开发板后，即使尚未选择文件，也可以展开 **目标内存映射** 查看地址和容量。切换到容量较小的板型后，如果某个段越界，页面会保留当前板型的内存表，便于核对。
-
-选择文件后展开 **ELF 段映射** 或 **下载范围**。上方列出各段的装载地址（LMA）、运行地址（VMA）和长度，下方列出所选开发板和核的内存区。切换目标或 ELF 会重算整张表。
-
-- 插件使用 Insight 目录中的 RAM 范围、总线别名和板载 Flash 窗口。按每个 `PT_LOAD` 的 `p_paddr` 和 `p_filesz` 对照目标内存映射，逐区安排写入。地址 0 有效。文件名、工程类型、入口高低和段名都不决定写入介质。
-- `p_vaddr` 和 `p_memsz` 描述运行位置。若 `.data` 初值装在 Flash、运行在 RAM，下载只写初值所在的 Flash。由启动代码复制到 RAM。`.bss` 等无文件数据的范围显示在运行列，下载时不向目标补零。XIP 描述代码在原位置执行，不能代表每个段的存储位置。
-- 片上 RAM 和板载 SDRAM 分开描述。不同开发板即使用同一颗芯片，外部内存容量也可能不同。由程序启动代码初始化的 SDRAM 按运行地址显示。仅附加不会初始化存储控制器。若要直接在外部 RAM 装载或读取程序，请确保板卡已完成相应的内存初始化。
-- 选择「下载并调试」时，当前 RISC-V JTAG 驱动会在片上 RAM 写入并校验完成后复位停核，随后从 ELF 入口启动。直接下载到外部 RAM 时保留已初始化的内存控制器。涉及 Flash 的装载在 Flash 操作结束时复位。配置窗口会标明复位行为。
-- Cortex-M SWD 在本地检查下载条件。直接从 RAM 启动时，插件从装载段和节边界识别初始栈指针和复位向量。内部 Flash 或按 Flash 编程的 MRAM 需要目录中对应的下载算法和扇区信息。仅附加和离线浏览无需下载算法。
-- 每个 Flash 区使用自己的加载算法和扇区大小。相邻区域独立对齐。下载时按受影响的扇区保留段外字节，Cortex-M 会逐扇区跳过未变化的数据，合并连续的变更扇区进行编程和校验。多个区域共存时，先处理 Flash 及所需复位，再写有文件数据的 RAM 范围。入口所在的装载区只参与启动顺序。正常结束时新 Flash 内容保留，直接下载到 RAM 的范围恢复备份，并按需复位。下载会中断原程序，不能恢复原执行现场。
-
-Cortex-M 下载时优先请求系统复位。若持续读到有效状态却始终未观察到复位，扩展会在独占下载会话中尝试使用探针的 nRESET 引脚。部分目标需连接这根复位线才能正常启动。仅附加不会触发这两种复位。
-
-如需查看实例，可运行 **ProbeX: 打开 HPM5151 双目标工程（RAM 与 Flash XIP）**。同一份[示例源码](hpm5151-project/README.md)配有两套链接结果。选择后可直接对照段表，无需下载。
-
-## 仅附加到运行中的程序
-
-选择 **ProbeX: 仅附加到运行中的程序**，指定探针、目标和内核。ELF 可以留空。连接时只建立探针传输通道，不比对目标程序、不自动读取目标、不复位、不停核、不下发断点。按 Shift+F5 分离后，原程序继续运行。
-
-- **按需加载符号**　在第一次手动暂停前，点击 ProbeX 侧栏的「加载符号文件…」或当前文件名。可直接查看本地源码与汇编。更换 ELF 会停止旧采集，按新文件重建变量、RTT 和采样通道。保留已读取的内存与外设数据。仅附加不会确认本地文件与板上程序是否一致。
-- **调试访问域**　Armv8-M 附加时，`launch.json` 的 `debugDomain` 可选 `auto`、`secure`、`non-secure` 或 `disabled`。默认在主线架构的首次主动访问时按所选 AP 判断。ELF 的 Flash 地址只参与下载规划。
-- **源码与断点**　同一行的多个语句位置共用命中次数和条件。硬件资源不足时，断点提示显示实际覆盖数。编辑器内容和编译时源码分开标记，只有与编译器记录的摘要一致才标记为已确认。
-
-- **内存**　点击“映射”查看所选地址对应的装载地址和运行地址。点击表中地址只填入输入框，按“读取”或 Enter 才发起访问。切换字节序和显示格式只处理已经读到的字节。读取可能经过缓存的 RAM 时，RISC-V 运行中标注“总线值”，暂停后按需读取 CPU 视图。Cortex-M 标注 MEM-AP。读取失败保留上次有效值和采集时间。总线读取成功并不保证 CPU 缓存一致。
-- **SEGGER RTT**　使用 ELF 中定义的 `_SEGGER_RTT` 或 `SEGGER_RTT` 控制块，优先前者。存在地址歧义时不会搜索整片 RAM。点击“只读预览”查看所选上行通道当前未读的前 4096 字节，保留板端读指针。接收会推进读指针，发送会写下行缓冲区。存在本地 RAM 别名的目标当前仅提供只读预览，控制块和缓冲区均按当前核映射。
-- **实时变量与示波器**　选择希望观察的变量并主动读取或开始采集。启用「记住此探针的调试配置」后，会按工作区、探针、设备、内核和 ELF 路径恢复采样率、每窗点数、触发条件、显示方式和变量刷新间隔。触发通道按变量名重新定位。恢复设置不会启动采集。连续采集时，纵轴立即容纳新峰值，信号幅度持续缩小约一秒后再收窄。
-- **调试记录**　VS Code Chat 的 `#probeX` 读取缓存，不会额外访问目标。`memory_map` 为目标地址空间，`segment_map` 为 ELF 装载与运行对应关系，`load_ranges` 为本地文件覆盖范围。仅附加的快照没有下载记录和实时 PC。需要看寄存器或单步时，可手动点击 **暂停**。
-
-启用记忆后，未接管处理器的附加会话正常分离时，可从左侧选择 **重新附加**。探针意外断线会结束采集。恢复连接后，手动重新附加会按序列号查找原探针，以仅附加模式连接，不会自动下载、暂停或恢复采集。同路径重新编译后，离线浏览和仅附加会话会自动更新本地符号与源码映射，不会暂停或下载。下载调试期间，当前程序继续使用原来的符号。重新启动调试时会从原路径加载最新 ELF 并重新计算下载范围。
-
-VS Code 的 **重新启动** 沿用当前会话的启动方式。下载调试会重新执行下载程序，附加会话只重新连接。调试记录和 Chat 共享采集时的会话、内核、ELF 和停机信息。`same_stop` 表示来自当前停机，`observed` 表示在当前运行或附加期间取得，`historical` 表示历史读数。
-
-## Flash 断点和跨域异常
-
-下载调试优先使用硬件断点。硬件槽用完后，下载映射内的 Flash 指令可自动使用软件断点。设置 `"flashBreakpoints": false` 可关闭自动切换。**软件断点可能擦写整个 Flash 扇区**。移除断点和正常断开时由运行时处理恢复。适用范围取决于 XPI 清单或 Cortex-M SWD AP0 编程算法。仅附加和单步临时断点继续使用硬件。
-
-启用 Flash 断点的下载调试会话中，暂停时的 F9、函数断点和反汇编断点操作只更新本次会话的配置。继续、单步或跳出函数前，插件统一分配硬件槽。RV32 按最终配置合并 Flash 补丁的新增和移除，Cortex-M 交给内置运行时按扇区提交。执行前撤销修改、只修改条件或日志文本，都不会为这些操作擦写 Flash。退出时丢弃未执行的修改，恢复已经写入的补丁。运行中的断点编辑仍即时处理。
-
-释放硬件槽后，已生效的 Flash 补丁留在原位，等该扇区需要改写时再考虑回迁。同等指令优先级下，优先回迁命中热度高的断点。条件不满足的断点和日志点自动继续时同样计入热度。一个源码断点可能覆盖多条指令，每个地址独立分配。Cortex-M 的自动断点优先让系统指令等难以模拟的指令使用 FPB。跨越软件断点需要反复擦写时，运行时根据命中频率和扇区擦写成本调整分配。RV32 按原始指令的跨步方式分配 Trigger。无法通过软件断点跨越的指令优先，其次是 CSR、原子和屏障指令。通过调试程序缓冲区跨越断点时只记录热度。仅在同一扇区已有必要的写入时，才考虑交换热点和低频断点。交换时按存储区和扇区组织 XPI 补丁，临时断点和观察点不参与。
-
-停在支持 TrustZone 的 Cortex-M 故障处理函数中时，插件依据 EXC_RETURN 选择对应安全域的 MSP 或 PSP。在调试访问授权允许且 RAM 范围可确定时，读取异常栈并恢复 MEM-AP 访问视图。控制台保留停机 PC 与栈中保存的 PC，模型和快照共享同一份异常信息。
-
-## 在 VS Code 里筛选断点
-
-- **停在函数入口**　在「运行与调试」的断点栏添加函数断点。输入函数名、C++ 签名或原始符号。重名时可写 `driver.c!init`。插件按 ELF 记录的函数入口指令定位。仅附加时，源码、指令和函数断点先进行本地解析，等手动暂停后才写入硬件触发器。
-
-- **只看关心的调用**　右键单击行号左侧，添加条件断点。表达式在命中时的最内层栈帧求值，例如 `level == 3 && ptr->index == 3`。求值失败会停在现场并显示原因。
-- **按次数暂停**　在“命中次数”里填 `== 3` 只停第 3 次，填 `3` 从第 3 次开始每次都停，填 `% 3` 每 3 次停一次。修改规则会重新计数。
-- **打印变量**　添加日志点，例如 `第 {hit} 次，level={level}`。输出在调试控制台，最近的日志也会进入调试快照。用 `{{` 和 `}}` 输出大括号。
-- **查谁读写了变量**　暂停后，在“变量 → 全局变量”中右键选择对写入、读取或两者设断点。当前支持 ELF 中有唯一 RAM 地址的 1、2、4 字节标量。再次调试时按符号名重新定位。部分芯片会在指令执行前停下，这时显示的是写入前的值。
-
-这些断点与单步使用同一组硬件触发器。条件过滤和日志点会短暂停核，自动继续时不会切换编辑器。对时序敏感的程序建议使用仅附加模式下的 RTT 或周期采样。
-
-## 切换调用栈和查看局部变量
-
-暂停后按 Ctrl+Shift+D。「调用堆栈」按 `#0`、`#1`、`#2` 等层级显示函数和参数。同一行的递归调用分别保留。在 VS Code 的「调用堆栈」选择调用者，编辑器和 Insight 会定位到对应调用指令，原来的 PC 标记保持在实际停机位置。切换栈帧时，「局部变量」、监视和调试控制台都使用所选帧的参数和局部变量。结构体和数组可展开。可以在控制台输入 `samples[2]`、`ptr->index`、`level + sum` 等只读表达式。当前帧用 `$x15` 或 `$a5` 明确指定寄存器。裸名称 `x15` 优先解析为同名程序变量。在关联的 C 或 C++ 源码上悬停可查看当前所选帧的标量、成员和固定下标元素。模型提问使用已缓存的所选帧摘要。
-
-F10 单步跳过，Shift+F11 跳出当前调用。插件结合硬件断点和栈指针判断返回位置。能识别当前任务或线程时，还核对调度器保存的控制块地址。递归和多线程执行同一函数时，返回地址相同也能区分调用。显式设置的用户断点仍然有效。缺少可信的返回位置时会说明原因。
-
-调用栈依赖 ELF 的 DWARF 调试信息和可读栈内存。插件沿 DWARF 调用帧规则按需分块读取当前栈所在的 RAM，内置 Insight 引擎最多展开 64 个物理帧。编译优化、缺失的展开规则或不可读的栈都可能限制回溯。表达式仅从寄存器、RAM 和 Flash 取值，不执行函数或赋值。仅附加时不会自动读取寄存器和栈。
-
-### Cortex-M 异常与数据断点
-
-停在受支持的故障处理函数中时，调试控制台列出异常及有效的故障状态位。若能从异常栈还原保存的 PC，可点击对应源码位置。异步总线错误的保存位置可能晚于出错的指令。数据断点命中时，插件根据访问范围、寄存器和 Thumb 指令定位可能的写入位置。两种信息都保留停机 PC，随快照共享。
-
-## RTOS
-
-在原生调用栈中选中挂起任务的顶层栈帧，可在变量面板查看已保存的寄存器，或在 Watch 用 `$sp` 等表达式读取。移植层未保存的寄存器无法从该任务读取。
-
-底部 **RTOS** 按当前 ELF 的内核符号和布局显示可用页面。真机验证覆盖 FreeRTOS、RT-Thread Nano 4.1.1、RT-Thread 5.2.2、Eclipse ThreadX 和 µC/OS-III 的部分移植。Zephyr 和 NuttX 通过了描述符和内存样本测试，尚未在板上验证。识别当前线程、读取完整列表、回溯保存的现场和解析同步对象各自依赖不同的信息。
-
-- **内核与程序**　选择与板上程序相符、保留调试信息的 ELF。线程布局取决于内核版本、配置和移植。RT-Thread 与 ThreadX 优先使用 DWARF 提供的实际字段偏移。部分移植只能识别当前线程，缺少依据时不显示其他线程的栈或同步对象。
-- **任务或线程**　按内核术语显示名称、状态、优先级、当前位置、栈和控制块地址。通过 TCB 区分同名项。点函数或保存的栈帧联动源码与汇编，点地址查看内存。在底部浏览不会改变 CPU 的 PC。停机后，在 VS Code 的「调用堆栈」中选择其他任务的保存帧，局部变量和监视随选帧切换。可用信息取决于内核保存的寄存器、栈和 ELF 调试信息。
-- **同步对象**　查看内核可提供的类型、计数、标志、持有者和等待者。点持有者或等待者返回对应线程。线程详情中的对象链接可以反向定位。
-- **定时器**　查看活动状态、单次或周期模式、设定和剩余 Tick。回调函数能在当前 ELF 中定位时可直接跳转。
-- **读数与记录**　刚附加时手动点「读取」。运行中分次获取的信息可能跨越调度切换，保存的 SP 不能代表实时 SP。低功耗模式可能使调试总线无法访问 RAM，也可能返回全零。遇到这种情况，先检查当前 ELF、调度器和目标的休眠设置。停机时，原生线程列表与底部 RTOS 视图复用本次停机读取的任务信息。栈上的填充模式可以估算峰值，带 ≈ 的数值可能低于实际峰值，详情另列基于 SP 的用量。图钉可将条目加入 Chat 和调试记录，同一批数据支持跳回原行。刷新后，旧记录保留当时的读数。
-
-## 真机调试面板
-
-| 面板 | 实际数据和操作 |
-| --- | --- |
-| 寄存器与位域 | 右侧速览来自 CPU 停机现场。点选后在底部比较变化、展开位域和查看陷阱记录。`mcause` 和 `mepc` 可能来自先前的中断或异常，本次停机原因以调试器为准。运行时保留上次停机值。 |
-| 左侧外设 | 按芯片加载内置 SVD。可打开自定义 CMSIS-SVD 文件，也可恢复内置描述。按名称、位域、地址或原文检索，查看寄存器和位域说明、位图、访问属性、复位值与枚举。点击读取按钮才按 SVD 声明的宽度访问单个寄存器。支持对齐的 8、16 和 32 位访问，跳过保留地址、只写及读取有副作用的寄存器。 |
-| 内存 | 支持地址、函数、变量、链接符号、内存映射、8 / 16 / 32 位整数和 Float32，支持大小端、固定基准、逐处对比和另存为二进制或十六进制文本。输入 `adc` 优先匹配同名符号，`0xADC` 明确按地址解释。同名符号对应多个地址时请用地址定位。 |
-| 变量监测 | 在 VS Code 原生「变量」查看当前停机值。底部「停机对比」按停机编号对比全局变量，默认仅列出变化项。「实时变量」最多选 32 个变量，显示最近读数、最小值、最大值、变化次数与读取时刻。合并连续地址，探针提供批读时合并散列请求。仅停机可读项会单独标明。 |
-| RTOS | 按内核能力读取线程或任务、堆栈、同步对象与定时器，可从对象定位到等待者。 |
-| SEGGER RTT | 选择上行、下行文本通道，独立跟踪 UTF-8 分片、流量与日志。可过滤、复制和保存。 |
-| 周期采样 | 按 DWARF 解析整数、浮点、数组和结构体成员。上限 8 路、8 个读区、每组 64 字节。同一字内字段共用读取。根据访问区、调试时钟和探针能力给出可用速率。每窗 64 至 1024 组，最长 1 秒。 |
-| 示波器 | 使用探针计数器换算横轴，支持冻结、参考波形、游标、边沿触发与 CSV / VCD 导出。连续采集逐窗刷新，窗口之间有间隔。边沿在已采窗口中定位。 |
-| 连接诊断 | 展示连接报告的能力、实际读取和采集计数。 |
-| Chat · 调试记录 | 共享已获取的内存、变量、RTOS 数据、外设、RTT、停机和波形。当前会话最多保留 16 个已引用窗口的原始数据，分离后保留摘要。 |
-
-## 电机模拟与备选版
-
-- **从仓库审查**　用 VS Code 打开仓库根目录。按 F5 运行 `ProbeX Debug Preview`，开发宿主会打开 [motor-control](motor-control)。在新窗口按 F5，选择 ProbeX PLUS → Cortex-M4 → 启动模拟调试。也可以直接选择预设的 [launch.json 配置](motor-control/.vscode/launch.json)。
-- **从 VSIX 审查**　执行命令 `ProbeX: 在新窗口打开电机示例`，在新窗口按 F5，选择右上角「模拟演示」。该命令将示例复制到临时目录，方便直接编辑。若要保留修改，请将工程另存到长期使用的路径。
-- **保留的备选版**　命令 `ProbeX: 打开独立工作台（备选）` 在单个 Webview 中打开上一版。浏览器可打开 [prototype/index.html](prototype/index.html) 或独立文件 `outputs/ProbeX-Debug.html`。[备选版审查说明](docs/standalone.md)列出了原有功能。两版共用示例和解析器，运行状态、授权及断点相互独立。
-
-模拟调试使用随扩展提供的示例 C 源码与 ELF。自己的构建产物可通过 `ProbeX: 离线查看 ELF` 打开。
-
-## 电机模拟审查路径
-
-1. **设备与 ELF 文件**　用[原生选择器](docs/native-probe.png)选择探针和目标核，调整调试时钟。在“ELF 文件”中查看指令集、入口与 DWARF 映射数量。点击状态栏的探针名称可重新选择。当前会话暂停时，确认新配置会结束原会话。
-2. **原生文件导航**　按 Ctrl+Shift+E 打开[资源管理器](docs/native-explorer.png)，或用 Ctrl+P 搜索 `motor_control.c`。编辑区支持原生查找、撤销、标签和分栏。可关闭汇编列，之后通过编辑器右上角或 `ProbeX: 打开联动反汇编` 恢复。
-3. **断点与监视**　在第 128 行按 F9，查看原生断点列表与右侧汇编标记。点击汇编左侧圆点可切换同一个行断点。按 Ctrl+Shift+D 回到调试面板，在「监视」中添加 `motor.pwm_on`，也可在调试控制台输入 `PWM_CTRL`。
-4. **双向定位**　点击第 127 行，查看右侧关联的多条指令。切换[混排](docs/native-mixed.png)，点击第 129 行的 `<pwm_disable>` 跳转到原生编辑器中的 `pwm.c:54`。此时停机快照仍属于 #41。用「PC」返回当前执行点。「固定」可暂停自动跟随。「Trace」只回看最近的停机 PC。
-5. **记录位置**　点击汇编工具栏的图钉，或在源码中右击选择「将源码加入调试记录」。在右栏添加笔记，点击记录中的文件行号可回到该位置。用右上角的大括号查看停机快照。
-6. **检查关断**　在调试记录的加号菜单选择「运行到临时断点」，到达 PWM 入口后用原生 F10 单步，在左侧「外设」选中 `PWM_CTRL`，从底部「位域与对比」检查 `EN` 从 1 变成 0，软件标志稍后更新。按 Shift+F5 停止。
-7. **切换指令集**　再次 F5 选择 ProbeX OB → HPM5151，在 [RV32 视图](docs/native-rv32.png)对照压缩指令与 CSR。已有行断点留在 VS Code 中，指令地址按新 ELF 重新定位。
-
-| 示例目标 | 调试核与通道 | 镜像 | 第 128 行地址 | 首条指令 |
-| --- | --- | --- | --- | --- |
-| PSoC 6 | Cortex-M4 · SWD AP2 | cm4.elf | `0x10001234` | `movs r3, #1` |
-| PSoC 6 | Cortex-M0+ · SWD AP1 | cm0plus.elf | `0x10011234` | `movs r3, #1` |
-| HPM5100EVK | HPM5151 · JTAG Hart 0 | hpm5151.elf | `0x80001234` | `c.li a4, 1` |
-
-## 电机模拟的 ProbeX 专用面板
-
-底部的 ProbeX 标签可随 VS Code 面板一起移动、缩放或隐藏。执行 `ProbeX: 显示调试工具` 可重新打开。
-
-| 工具 | 原型可审查的行为 |
-| --- | --- |
-| 示波器与周期采样 | 选择信号和 5、10、20 kHz 采样率，按边沿触发，使用双游标、平移、缩放、回放和 CSV 复制。 |
-| 寄存器与内存 | 浏览内核寄存器、CSR、模拟外设和位域，比较两个停点，按符号或地址定位小端内存。 |
-| SEGGER RTT | 切换通道、筛选、模拟发送或清空日志。 |
-| 连接诊断 | Arm 展示一组 DP/AP 逐项请求与批处理的帧数。RV32 展示 WAIT_STOP_SNAPSHOT、DM_READV 和 DM_WALK 路径。 |
-| 调试记录 | 引用源码、指令、变量数据、日志或波形。临时断点操作仅对当前会话、核和停机位置生效。支持复制快照、VS Code 模型和本地规则分析。 |
-
-## 能力边界
-
-- Insight 目录支持 12 块 HPM 开发板的本地装载规划。RISC-V 目标的设备信息与模拟预设分开，使用目录中的实际板级参数、RAM 地址映射和 Flash 容量。已接入硬件断点、函数断点、条件断点、日志点、数据断点、单步、调用栈、局部变量、只读表达式、寄存器和 DAP 内存。暂停时预读前 32 个可读标量及所选采样项。原生全局变量列表中的其他标量按需读取，同次停机与 Watch 共用数据。优先按 DWARF 类型解释，缺少类型信息时按可确定的标量宽度解释。可在原生监视中按名称读取列表之外的可读全局标量。没有 RTT 符号或采样项时仍可调试。采样值来自内存，不代表外部引脚电压。
-- 电机模拟使用预设执行轨迹，首次停在 #41。[电机示例 ELF](fixtures/README.md)仅用于检查，不能烧录。修改 C 文件不会自动重新编译，插入或删除行可能使映射失效。
-- 离线解析支持含节表的小端 ELF32、ET_EXEC、Cortex-M 或 RV32。VS Code 版在后台解析 ELF 并建立调试索引，工程大小受主机可用资源影响。下载范围由 ELF 的 `PT_LOAD` 段与设备及开发板内存映射确定。基于机器类型、架构属性和 ABI 检查常见冲突。不能以此确认板上固件版本，也无法覆盖全部扩展。缺少 DWARF 时仍可浏览指令和符号。仅附加时汇编跟随源码光标，浏览地址不代表 CPU 的 PC。
-- 真机模式的读取和采样走内置 ProbeX 运行时。断点和暂停会影响执行。运行时访问通过总线进行，仍可能占用带宽。只有本地浏览、复用已读数据和共享快照不发起目标读取。
-
-## 开发与验证
-
-新增目标时，先检查 ProbeX 和 Insight 目录是否已包含该器件。板载存储器、处理器内核和调试接口各自有独立的配置，详见[目标适配与验证范围](docs/portability/README.md)。用 `node scripts/bundle-catalog.cjs ../probex-backend --check` 可从本机已缓存的 Rust 依赖重建 Cortex-M 目录并核对包内数据。省略 `--check` 会更新目录和来源声明。`node scripts/check-cortex-images.cjs` 使用开发机的 Arm GNU 工具链核对 ELF 地址、指令长度、助记符、操作数、跳转目标与源码映射。可用 `node scripts/check-thumb.cjs 文件.elf` 检查其他本地样本。
-
-在开发机上运行 `node scripts/check-board-images.cjs --build --with-adapter` 可用 HPM SDK 检查 12 块板的链接结果、逐段原始字节、内存映射、DAP 及模拟传输下的写入回滚。加上 `--additional` 可检查预留引导区、板载 SDRAM 和 XPI Hybrid 工程。`node scripts/sdk-layouts.cjs` 核对内置的板载容量与链接脚本中的起始地址。只有 SDK 里的板级信息更新后，才需用 `--write` 重新生成 `native/board-memory.json`。这些步骤仅用于扩展开发。
-
-运行 `npm test` 检查适配器、三种目标的 45 个停机映射、文件路径、权限状态和异常输入。若沿用已有的内置运行时，可直接运行 `npm run vsix` 打包扩展。运行 `npm run preview:build` 生成备选单文件 HTML。
-
-**更新内置运行时** 时，先运行 `python3 scripts/build-passive-runtime.py --test ../probex-host-tools`。脚本在临时目录复制后端，用 Rust 1.87 的 `x86_64-unknown-linux-musl` 目标和本机 Cargo 缓存编译。也可以用 `PROBEX_MUSL_SYSROOT` 指定同版本的独立标准库目录。执行末行 `For packaging` 后的命令，再运行 `python3 scripts/bundle-runtime.py --check` 和 `npm run vsix`。
-
-Windows 交叉构建使用 `--platform win32-x64`、Rust 的 `x86_64-pc-windows-gnu` 目标和 MinGW-w64。构建脚本、运行时打包脚本以及 `scripts/package-preview.py` 都接受该参数。交叉打包检查通过 Wine 运行 Windows 版本的离线握手，必要时用 `WINELOADER` 指定 wine64。Wine 只用于构建机检查。VSIX 只收录对应平台的运行时、清单及许可。
-
-更新 Insight 板级目录、内存格式和调试引擎，分别运行 `node scripts/bundle-plan.cjs ../probex-insight`、`node scripts/bundle-insight.cjs ../probex-insight` 和 `python3 scripts/bundle-debug.py`。`node scripts/bundle-svd.cjs "$HPM_SDK_BASE"` 用于更新 SVD 数据。这些步骤只用于开发打包。各平台运行时的清单和许可声明位于 `native/runtime/<平台>/`。
-
-入口为 [preview-extension.cjs](preview-extension.cjs)。[适配器](native/adapter.cjs)、[源码联动](native/link.cjs)、[目标与 ELF](native/targets.cjs)和[视图](native/views.cjs)分离。解析器取自 ProbeX Insight 的 ELF、DWARF 行表和反汇编模块，已包含构建产物。可用 `node scripts/bundle-decoder.cjs ../probex-insight` 重新生成，需本地 Insight 已安装 esbuild。许可见 [Insight](prototype/assets/Insight-LICENSE.txt)、[Lucide](prototype/assets/Lucide-LICENSE.txt) 和 [JetBrains Mono](prototype/assets/JetBrains-Mono-LICENSE.txt)。
-
-### F5、故障定位与恢复
-
-已有硬件 Launch 配置选定探针与设备后，可省略 `elf` 或写 `"elf": "auto"`。F5 在 VS Code 的 `preLaunchTask` 结束后查找工作区 ELF、AXF、OUT 和已生成的 CMake File API codemodel v2 可执行产物。使用 `buildConfiguration` 指定 CMake 配置名。副核镜像不参加主核选择。多个候选时按工程、设备、核和配置记忆用户选择，`remember: false` 禁用记忆。
-
-Cortex-M Launch 可设置 `"catchFaults": true` 打开硬件向量捕获。发生故障时在原生异常详情中查看原因和可恢复的异常栈帧，切到调用栈中的出错帧查看局部变量。退出时只清除本次启用的捕获位。仅附加不会更改捕获设置。
-
-探针意外断开后，可使用重新附加命令恢复支持 Attach 的核及其符号。此操作不重放构建、下载、初始化或复位，不恢复断电前的 RAM 内容。原 ELF 缺失时可稍后加载符号。
-
-### 多核 SWD 调试
-
-配置了 `secondaryCores` 时，主核 Launch 完成后自动附加副核。若副核配置设置了 `"attach": false` 或由主程序自行启动，可用 VS Code 的 **Debug: Select and Start Debugging** 启动副核的 `attach`。两份配置使用相同的探针、设备和时钟，分别指定各自的 `coreId` 和 `elf`。在原生 Call Stack 中选择栈帧即可切换现场。只附加不会启动或暂停副核。若副核正在运行，选中它再点击暂停即可检查寄存器。
-
-主程序已经启动副核时，无需额外配置。若希望调试器装载副核 SRAM 镜像并释放副核，在主核 Launch 中加入以下配置，按工程替换路径及核 ID。
-
-```json
-"secondaryCores": [
-  {
-    "coreId": "<副核 ID>",
-    "elf": "build/worker.elf",
-    "cmsisPack": "packs/device.pack",
-    "prepareScript": "debug/prepare.txt",
-    "stopScript": "debug/stop.txt"
-  }
-]
-```
-
-- 各副核的可加载段须位于主核可访问的共享 RAM，不能与其他镜像重叠。向量表地址从副核 ELF 解析。已烧录的副核应用由固件启动，使用 Attach 查看。
-- 对 ProbeX 支持的启动拓扑，`cmsisPack` 可指向本地 Pack 或 PDSC。若需要设置启动地址，在 `prepareScript` 中使用 `$vector` 引用向量表地址。也可用工程的 `startScript` 替代设备包的启动序列。这些脚本使用下文的初始化命令，在主核上执行。
-- 结束副核 Attach 保留主核。结束或重启主核 Launch 时先关闭附加会话，再按逆序执行各副核的 `stopScript`。未提供停止脚本时先暂停对应副核，再恢复装载区。若设备要求先把副核置于复位，请提供停止脚本。
-
-### 本地 CMSIS-Pack 和目标初始化
-
-在工作区的 `.vscode/launch.json` 中使用本地设备包。下面的路径、设备名和探针序列号按工程替换。扩展内置解析器和 ProbeX 主机运行时，无需安装 Keil、Pack 管理器或脚本解释器。
+### Program and Debug with Auto ELF & Fault Catching
 
 ```json
 {
   "type": "probex",
-  "name": "ProbeX",
   "request": "launch",
+  "name": "ProbeX · Launch",
+  "hardware": true,
+  "probe": "PXLITE-XXXXXXXX",
+  "board": "stmicroelectronics:nucleo-f411re",
+  "elf": "auto",
+  "stopAt": "main",
+  "catchFaults": true,
+  "sourceFileMap": {
+    "/build/project": "${workspaceFolder}"
+  }
+}
+```
+
+### Local CMSIS-Pack & Init Scripts
+
+```json
+{
+  "type": "probex",
+  "request": "launch",
+  "name": "ProbeX · CMSIS-Pack",
   "hardware": true,
   "probe": "PXLITE-XXXXXXXX",
   "cmsisPack": "${workspaceFolder}/packs/Vendor.Device_DFP.pack",
@@ -389,7 +109,46 @@ Cortex-M Launch 可设置 `"catchFaults": true` 打开硬件向量捕获。发�
 }
 ```
 
-- `cmsisPack` 指向本地 Cortex-M 设备包。使用 PDSC 中的 `Dname` 或 `Dvariant` 指定 `device`。多处理器设备用 `coreId` 指定 `Pname`。只有一个候选时可省略对应项。使用内置设备时保留原有 `board` 配置，省略这两个 Pack 字段。
-- 扩展按器件和处理器解析内存映射、SWD 端口和 SVD。显式配置的 `svdFile` 优先。Flash 下载使用包内的 FLM 和 ProbeX 主机运行时，同一地址有多种算法时需要唯一的默认算法。外部 Pack 当前使用硬件断点，内置设备的 Flash 软件断点策略不变。
-- 两个脚本均可选，也适用于内置 Cortex-M 和 RISC-V 目标。相对路径以工作区为基准。`initScript` 在停机后、下载前运行。`postResetScript` 在启动流程的复位之后、应用执行之前运行；原本无需复位的目标不会因此额外复位。若复位会清掉外部存储器配置，可在两个阶段指定同一脚本。`attach` 不读取或执行脚本。
-- 每行一条 Insight 命令，支持 `read32 地址`、`write32 地址 值`、`setbits32 地址 掩码`、`clearbits32 地址 掩码`、`delay 毫秒`、`halt`、`reset`。数字可用十进制或十六进制，地址按 4 字节对齐。支持 `#` 和 `//` 注释。单次 delay 沿用 Insight 的 1–5000 ms 范围。执行失败时停止启动并报告行号，已执行的外设写入不会回滚。Flash 编程走下载流程。
+### Multi-Core SWD (`secondaryCores`)
+
+```json
+"secondaryCores": [
+  {
+    "coreId": "<secondary-core-id>",
+    "elf": "build/worker.elf",
+    "cmsisPack": "packs/device.pack",
+    "prepareScript": "debug/prepare.txt",
+    "stopScript": "debug/stop.txt"
+  }
+]
+```
+
+---
+
+## Building from Source
+
+Requires Python 3.12+, Node.js, Rust `1.87.0`, and a sibling checkout of [`probex-host-tools`](https://github.com/probex-embedded/probex-host-tools).
+
+Supported `--platform` values: `linux-x64`, `linux-arm64`, `win32-x64`, `win32-arm64`, `darwin-arm64`, `darwin-x64`.
+
+```bash
+# 1. Build the passive-attach probex-mcp runtime in an isolated temp workspace
+python3 scripts/build-passive-runtime.py --test --platform linux-x64 ../probex-host-tools
+
+# 2. Strip, verify, and bundle the runtime (use the workspace path printed above)
+python3 scripts/bundle-runtime.py --platform linux-x64 <work_dir>
+
+# 3. Build the passive SWO receiver
+python3 scripts/build-swo.py linux-x64
+
+# 4. Package and verify the VSIX
+python3 scripts/package-preview.py --platform linux-x64
+python3 scripts/check-vsix.py --platform linux-x64
+```
+
+---
+
+## License & Third-Party Notices
+
+- Licensed under the [BSD-3-Clause License](LICENSE).
+- Third-party notices and bundled runtime licenses: [THIRD_PARTY.md](THIRD_PARTY.md), [Insight](prototype/assets/Insight-LICENSE.txt), [Lucide](prototype/assets/Lucide-LICENSE.txt), [JetBrains Mono](prototype/assets/JetBrains-Mono-LICENSE.txt), and `native/runtime/<platform>/NOTICES.txt`.
