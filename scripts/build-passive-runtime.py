@@ -1,8 +1,8 @@
 """Build ProbeX MCP with optional passive, deferred JTAG attach in /tmp.
 
 Usage: python3 scripts/build-passive-runtime.py [--test] [--platform linux-x64|linux-arm64|win32-x64|win32-arm64|darwin-arm64|darwin-x64] [../probex-host-tools]
-A compatible patch base is probex-host-tools 64910ffc (probex-backend 0d0b3619).
-The FLM stack-limit fix is backported from probex-backend 3b8ef94.
+A compatible patch base is probex-host-tools ead54de (probex-backend 58faf9c).
+The backend provides APv2 memory, point groups and FLM stack-limit handling.
 Pass the printed workspace to scripts/bundle-runtime.py separately to install.
 This script never edits the source checkout or opens a hardware session.
 """
@@ -487,28 +487,30 @@ def build(host, test, platform="linux-x64"):
     patch(work / "crates/probex-runtime/src/engine/mod.rs")
     patch_probe_queue(work)
     for patch_name in ("arm-memory-width.patch", "rv-memory-width.patch", "apv2-rtt.patch"):
-        subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i",
+        subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                         str(ROOT / "scripts" / patch_name)], cwd=work, check=True)
     patch_cortex_points(work)
     patch_rv_points(work)
-    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i",
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/apv2-flash.patch")], cwd=work, check=True)
     patch_monitor_api(work / "crates/probex-mcp/src/tools")
     patch_andes_access(work / "third_party/probex-backend/crates/probex-core/src/session/memory_access.rs")
-    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i",
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/apv2-session.patch")], cwd=work, check=True)
-    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i",
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/apv2-workspace.patch")], cwd=work, check=True)
-    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i",
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/apv2-flm-batch.patch")], cwd=work, check=True)
-    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i",
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/apv2-probe.patch")], cwd=work, check=True)
-    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i",
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/apv2-transaction.patch")], cwd=work, check=True)
-    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i",
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/dfp-debug.patch")], cwd=work, check=True)
     subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/flash-context.patch")], cwd=work, check=True)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
+                    str(ROOT / "scripts/flash-image.patch")], cwd=work, check=True)
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"), CARGO_PROFILE_DEV_DEBUG="0",
                CARGO_INCREMENTAL="0", RUSTFLAGS=f"--remap-path-prefix={work}=probex-host-tools")
     env.pop("PROBEX_BUNDLE_VERSION", None)

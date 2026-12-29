@@ -10,7 +10,8 @@ from zipfile import ZipFile
 root = Path(__file__).resolve().parents[1]
 pkg = json.loads((root / 'package.json').read_text(encoding='utf-8'))
 platform, dest = sys.argv[1], Path(sys.argv[2])
-platforms = ('linux-x64', 'win32-x64')
+platforms = ('linux-x64', 'win32-x64', 'darwin-arm64', 'darwin-x64')
+checked_gallery = False
 for target in platforms:
     output = dest / f"{pkg['name']}-{pkg['version']}-{target}.vsix"
     if platform == target:
@@ -22,12 +23,15 @@ for target in platforms:
         shutil.copyfile(folder / summary['file'], output)
     elif platform != 'gallery':
         continue
+    elif not output.is_file():
+        continue
     with ZipFile(output) as archive:
         manifest = json.loads(archive.read('extension/package.json'))
         if any(manifest[key] != pkg[key] for key in ('publisher', 'name', 'version')):
             raise SystemExit(f'Unexpected extension identity in {output}')
         page = archive.read('extension/MARKETPLACE.md').decode()
-    if platform == 'gallery' and target == platforms[0]:
+    if platform == 'gallery' and not checked_gallery:
+        checked_gallery = True
         for url in set(re.findall(r'\]\((https://[^)]+)\)', page)):
             with urlopen(url, timeout=20) as response:
                 if url.endswith('.png') and not response.read(8).startswith(b'\x89PNG\r\n\x1a\n'):
