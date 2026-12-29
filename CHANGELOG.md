@@ -1,9 +1,46 @@
 # ProbeX Debug 0.1.1 · Release Notes / 发行说明
 
-- **Projects · 工程** — F5 follows the selected HPM SDK Explorer sample, board and build. 切换工程后自动定位构建产物，保留自定义启动配置。
-- **Connections · 连接** — Interface and clock choices follow probe and target capabilities. 按探针与目标能力选择接口和频率，扩展 ARM JTAG、APv2 及初始化脚本支持。
-- **SystemView** — Live RTT capture uses a rolling memory window and follows pause/continue. 实时采集无需保存文件，停机后继续运行可接续采集。完整历史请使用录制。
-- **Peripherals · 外设** — Browse vendor SVD descriptions and bitfields in Run and Debug. 展开寄存器查看原文和位域，无需读取硬件。
+[English](#english) · [简体中文](#简体中文)
+
+## English
+
+### From project selection to F5
+
+- **Choose a chip or a board.** Search by vendor, then pick a chip for a custom design or a board for its preset configuration. ProbeX lists compatible interfaces and clock rates for the selected probe and target.
+- **Follow HPM SDK Explorer.** Select a sample, board, memory mode and build type, then press **F5**. ProbeX builds the project and finds the executable through CMake. No fixed ELF filename is required. Custom launch configurations take precedence.
+- **Rebuild in place.** After editing source, choose **ProbeX → Build and Restart Debugging** to load the new ELF and refresh symbols and source mappings. Breakpoints from files outside the active image stay in VS Code without taking hardware slots on the target.
+
+### Inspect running firmware
+
+- **Live SystemView.** Open **ProbeX → Timeline → Live capture** to follow tasks and interrupts over RTT without choosing a file. Capture pauses at breakpoints and resumes on Continue. The rolling window holds up to 65,536 events. CSV exports the retained events. Choose **Record** before starting if you need the full session.
+- **Peripheral descriptions.** Expand a register in **Run and Debug → Peripherals** to see bit ranges and vendor descriptions in their original language. Browsing the SVD works offline and does not read the device.
+- **Keep your place.** Use **Alt+Left / Alt+Right** in disassembly to revisit addresses. After disconnecting, review the last CPU register snapshot. RTT can follow a uniquely named channel when its index changes.
+
+### Compatibility
+
+- Cortex-M supports SWD and JTAG, including APv2 and CMSIS-Pack initialization sequences where supported. RISC-V supports JTAG and cJTAG. Availability depends on the probe firmware, target and wiring. APv2 hardware-timed sampling in this version requires SWD.
+- Live scheduling requires firmware that emits SystemView events over RTT. HPM SDK Explorer is optional. Debugging an existing ELF uses the bundled runtime without GDB or a separate server.
+
+## 简体中文
+
+### 从选工程到按 F5
+
+- **芯片和开发板分开选。** 按厂商搜索型号。自研板可以直接选芯片，使用评估板时可选对应的板级配置。调试接口和时钟列表随探针和目标能力变化。
+- **跟随 HPM SDK Explorer。** 选择示例、开发板、运行模式和构建类型后按 **F5**。ProbeX 自动构建，通过 CMake 定位实际生成的 ELF，无需写死文件名。已有自定义启动配置时，优先沿用原配置。
+- **修改源码后直接重启。** 选择 **ProbeX → 构建并重启调试**，加载新 ELF 并更新符号和源码映射。当前 ELF 不包含的源文件断点仍保留在 VS Code 中，不占用目标的硬件断点。
+
+### 在运行中观察程序
+
+- **SystemView 实时时间线。** 打开 **ProbeX → 时间线 → 实时采集**，无需先选保存文件，即可通过 RTT 观察任务切换和中断。命中断点时暂停取数，继续运行后接续。滚动窗口最多保留 65,536 个事件，CSV 导出当前保留的数据。需要完整回放时，请从一开始选择**录制**。
+- **外设寄存器与位域。** 在**运行和调试 → 外设**中展开寄存器，直接查看位范围和厂商原文，过滤无意义的空说明。支持离线浏览 SVD，查看说明不会触发硬件读取。
+- **保留调试上下文。** 在反汇编中用 **Alt+左方向键 / Alt+右方向键** 前后跳转。断开后可回看最后一次核寄存器快照。RTT 通道编号变化时，可按唯一通道名恢复选择。
+
+### 兼容性说明
+
+- Cortex-M 支持 SWD 和 JTAG，在兼容目标上可使用 APv2 和 CMSIS-Pack 初始化序列。RISC-V 支持 JTAG 和 cJTAG。实际可用功能取决于探针固件、芯片和接线。本版 APv2 硬件定时采样需要 SWD。
+- 实时任务时间线需要目标固件通过 RTT 输出 SystemView 事件。HPM SDK Explorer 为可选联动，已有 ELF 可直接使用插件内置运行时调试，无需 GDB 或独立服务器。
+
+---
 
 ## ProbeX Debug 0.1.0 · Release Notes / 发行说明
 
