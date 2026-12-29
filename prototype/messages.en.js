@@ -579,6 +579,7 @@
     " 写入校验失败": " write verification failed",
     "ProbeX SBA 批读结果不完整": "Incomplete ProbeX SBA batch read",
     "ProbeX SBA 批读结果与目标地址不符 {0}": "ProbeX SBA batch read addresses do not match {0}",
+    "无法恢复 {0} 的完整 Flash 指令，请使用原 ELF 或覆盖整条指令的新 ELF": "Cannot restore the full Flash instruction at {0}. Use the original ELF or an ELF covering the entire instruction.",
     "Flash 写入校验失败 {0}": "Flash verification failed {0}",
     " 板载 Flash 容量或扇区大小与加载计划不符": " onboard Flash capacity or sector size differs from the load plan.",
     "启动时未命中 {0}，请检查启动头和停机函数": "Startup did not reach {0}. Check the boot header and stop function.",

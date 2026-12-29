@@ -183,10 +183,16 @@ async function transfer(b){
   else{
     await b.completeAttach();
     status=await b.control("status");
+    // S_RESET_ST is read-to-clear. Resample once on launch, without issuing
+    // another reset. A locked core must enter debug before running the FLM.
+    if(status.state==="uncertain" && status.reset_sticky){
+      status=await b.control("status");
+      if(status.reset_sticky)throw pxText.error("处理器仍处于复位状态");
+    }
   }
   await b.recoverControl?.(true);
   await b.saveControl?.();
-  if(status.state==="running")await b.control("halt");
+  if(status.state==="running" || (status.state==="uncertain" && status.lockup))await b.control("halt");
   else if(status.state!=="halted")throw pxText.error("无法读取停机地址");
   if(t.connection.dfpLaunch)await b.client.call("session_manage",{action:"dfp_after_halt"});
   await b.recoverPoints?.();

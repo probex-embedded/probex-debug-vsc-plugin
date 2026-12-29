@@ -1,0 +1,451 @@
+--- a/crates/probex-mcp/src/tools/flash_monitor/cortex_flash.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/cortex_flash.rs
+@@ -86,7 +86,8 @@
+             if loader.flash_api.is_some() {
+                 if size == 0 { return Ok(json!({"mapped":false})); }
+                 let start=address.ok_or_else(||ToolError::invalid_params("Missing Flash address"))?;
+-                let bytes=ctx.client.controller_read(SessionId(sid),settings,loader,start,size)
++                let base = crate::tools::arm_dap::port(ctx, SessionId(sid), settings.ap)?;
++                let bytes=ctx.client.controller_read(SessionId(sid),settings,loader,start,size,base)
+                     .map_err(ToolError::from_client)?;
+                 return Ok(json!({"bytes":bytes}));
+             }
+--- a/crates/probex-runtime/src/runtime_ext.rs
++++ b/crates/probex-runtime/src/runtime_ext.rs
+@@ -1650,9 +1650,9 @@
+
+     #[cfg(feature = "cortex-points")]
+     pub fn controller_read(&self,session:SessionId, settings:probex_cortex::programmer::Settings,
+-        loader:probex_cortex::flm::Loader,start:u32,size:u32)->Result<Vec<u8>,ClientError>{
++        loader:probex_cortex::flm::Loader,start:u32,size:u32,base:Option<u64>)->Result<Vec<u8>,ClientError>{
+         self.call_session(session,"controller_read",|respond_to|EngineCommand::ControllerRead{
+-            settings:Box::new(settings),loader:Box::new(loader),start,size,respond_to
++            settings:Box::new(settings),loader:Box::new(loader),start,size,base,respond_to
+         })
+     }
+
+--- a/crates/probex-runtime/src/engine/mod.rs
++++ b/crates/probex-runtime/src/engine/mod.rs
+@@ -328,7 +328,7 @@
+     ControllerRead {
+         settings: Box<probex_cortex::programmer::Settings>,
+         loader: Box<probex_cortex::flm::Loader>,
+-        start: u32, size: u32,
++        start: u32, size: u32, base: Option<u64>,
+         respond_to: std::sync::mpsc::SyncSender<Result<Vec<u8>, SessionError>>,
+     },
+     #[cfg(feature = "cortex-points")]
+@@ -1608,10 +1608,10 @@
+                     let _ = respond_to.send(result.map_err(|reason| SessionError::AttachFailed { reason }));
+                 }
+                 #[cfg(feature = "cortex-points")]
+-                EngineCommand::ControllerRead {settings,loader,start,size,respond_to} => {
++                EngineCommand::ControllerRead {settings,loader,start,size,base,respond_to} => {
+                     let mut arm=probex_cortex::programmer::Arm::from_wire(
+                         Box::new(&mut self.core_session),settings.clock_hz,settings.link,settings.ap,None);
+-                    let result=arm.read_controller_flash(&loader,&settings,start,size);
++                    let result=arm.read_controller_flash(&loader,&settings,start,size,base,self.dfp_hooks.as_mut());
+                     let _=respond_to.send(result.map_err(|reason|SessionError::FlashFailed{reason}));
+                 }
+                 #[cfg(feature = "cortex-points")]
+--- a/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
+@@ -2538,6 +2538,10 @@
+         // source. Even an apparently blank sector can contain live pages.
+         // Only FLASH_Read touches Flash. Read its output buffer via MEM-AP.
+         if loader.page == 0 { return Err("Invalid Flash page size".into()); }
++        // CPU writes the buffer, MEM-AP consumes it. Maintain only these lines.
++        let line = if self.word(0xe000_ed14)? & (1 << 16) != 0 {
++            4u64 << ((self.word(0xe000_ed7c)? >> 16) & 15)
++        } else { 0 };
+         let mut result = vec![0; region.size as usize];
+         for (index, page) in result.chunks_mut(loader.page as usize).enumerate() {
+             let addr = region.start + index as u32 * loader.page;
+@@ -2546,6 +2550,13 @@
+             if status != 0 {
+                 return Err(format!("Flash controller read failed at {addr:#010x}: {status:#x}"));
+             }
++            if line != 0 {
++                let mut addr = u64::from(layout.buffer) & !(line - 1);
++                while addr < u64::from(layout.buffer) + len as u64 {
++                    self.write_word(0xe000_ef70, addr as u32)?; // DCCIMVAC
++                    addr += line;
++                }
++            }
+             page.copy_from_slice(&self.read(layout.buffer, len)?);
+         }
+         Ok(result)
+@@ -2555,7 +2566,26 @@
+         self.controller_pages(loader,layout,region,|arm,entry,args,ms|arm.call(loader,layout,entry,args,ms))
+     }
+
+-    pub fn read_controller_flash(&mut self, loader:&Loader, settings:&Settings, start:u32, size:u32)->Result<Vec<u8>,String>{
++    pub fn read_controller_flash(&mut self, loader: &Loader, settings: &Settings,
++        start: u32, size: u32, base: Option<u64>, mut hooks: Option<&mut DebugHooks>,
++    ) -> Result<Vec<u8>, String> {
++        if let Some(session) = hooks.as_mut() {
++            if session.ap != settings.ap || session.ports.apv2.zip(base).is_some_and(|(a,b)| a != b) {
++                return Err("Controller read differs from the attached DFP route".into());
++            }
++            session.exchange(self);
++        }
++        self.dfp_ports.apv2 = base.or(self.dfp_ports.apv2);
++        let result = self.read_attached_flash(loader, settings, start, size);
++        if let Some(session) = hooks {
++            self.jtag_started = false;
++            self.swj_used = false;
++            session.exchange(self);
++        }
++        result
++    }
++
++    fn read_attached_flash(&mut self, loader:&Loader, settings:&Settings, start:u32, size:u32)->Result<Vec<u8>,String>{
+         let region=Range::new(start,size)?;
+         if !loader.flash.contains(region) || loader.flash_api.is_none() || loader.page==0
+             || (start-loader.flash.start)%loader.page!=0 || size%loader.page!=0 {
+@@ -3497,6 +3527,8 @@
+                 }
+                 let mut data = if erase_only || blank {
+                     vec![loader.erased; sector.size as usize]
++                } else if loader.flash_api.is_some() && loader.external_flash {
++                    arm.read_initialized(loader,layout,*sector)?
+                 } else if loader.flash_api.is_some() {
+                     let mut saved=Vec::new();
+                     arm.phase_with_diagnostics(loader,layout,cpu,3,stm32f1,|arm|{
+@@ -3567,6 +3599,18 @@
+             Ok(())
+         })?;
+         self.hook_with_args(script, "DfpFlashEraseDone", globals, report, flash_args(1))?;
++        if let Some(check) = loader.erase_check() {
++            self.phase_with_diagnostics(loader, layout, cpu, 3, stm32f1, |arm| {
++                for (i, sector) in sectors.iter().enumerate() {
++                    if !skip_erase[i] {
++                        arm.check_cancel()?;
++                        arm.checked_call(loader, layout, check,
++                            [sector.start, sector.size, loader.erased.into()], loader.erase_ms)?;
++                    }
++                }
++                Ok(())
++            })?;
++        }
+         self.phase_with_diagnostics(loader, layout, cpu, 2, stm32f1, |arm| {
+             if bulk {
+                 let mut chunks = contents
+--- a/third_party/probex-backend/crates/probex-cortex/src/flm.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/flm.rs
+@@ -111,6 +111,10 @@
+ }
+
+ impl Loader {
++    pub(crate) fn erase_check(&self) -> Option<u32> {
++        self.blank_check.or_else(|| self.flash_api.map(|api| api.verify_erase))
++    }
++
+     pub fn parse(raw: &[u8]) -> Result<Self, String> {
+         let file = object::File::parse(raw).map_err(|e| e.to_string())?;
+         if file.format() != BinaryFormat::Elf
+--- a/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
+@@ -366,13 +366,13 @@
+             |arm| {
+                 if active.get() {
+                     return Err(
+-                        "Unconfirmed Flashloader cleanup. Keep halted and inspect the backup"
++                        "Flashloader cleanup failed. Keep halted and restart with the original ELF"
+                             .into(),
+                     );
+                 }
+                 if started.get() && !completed.get() {
+                     return Err(
+-                        "Flash transaction incomplete. Keep halted and inspect the Flash backup"
++                        "Flash transaction incomplete. Keep halted and reload the original ELF"
+                             .into(),
+                     );
+                 }
+@@ -462,112 +462,115 @@
+
+                     Ok(())
+                 };
++                let phase = Cell::new(None);
+                 let init = |arm: &mut Self, mode| {
+                     let clock = if generic { settings.cpu_hz } else { 0 };
+-                    call(arm, loader.init, [loader.flash.start, clock, mode], 5000)
++                    call(arm, loader.init, [loader.flash.start, clock, mode], 5000)?;
++                    phase.set(Some(mode));
++                    Ok::<_, String>(())
+                 };
+                 let finish = |arm: &mut Self, mode| {
++                    phase.set(None);
+                     call(arm, uninit, [mode, 0, 0], 5000)?;
+                     active.set(false);
+                     Ok::<_, String>(())
+                 };
+-                if let Some(check) = loader.check_range {
+-                    init(work, 3)?;
+-                    for s in &plan.sectors {
+-                        call(work, check, [s.start, s.size, 0], loader.program_ms)?;
+-                    }
+-                    finish(work, 3)?;
+-                }
+-                // Use the download ABI's verify operation to establish
+-                // memory-mapped read mode. Never read XIP in erase/program mode.
+-                let mapped_read = |arm: &mut Self, s: Range| -> Result<Vec<u8>, String> {
+-                    if loader.flash_api.is_some() {
+-                        init(arm,3)?;
+-                        let bytes = arm.controller_pages(loader, layout, s, invoke)?;
+-                        finish(arm,3)?;
+-                        return Ok(bytes);
+-                    }
+-                    if !xip {
+-                        return arm.read_flash_sector(s.start, s.size as usize);
+-                    }
+-                    init(arm, 3)?;
+-                    let data = arm.read_flash_sector(s.start, s.size as usize)?;
+-                    finish(arm, 3)?;
+-                    if arm.read_flash_sector(s.start, s.size as usize)? != data {
+-                        return Err(format!(
+-                            "XIP mapping changed after UnInit at {:#x}",
+-                            s.start
+-                        ));
+-                    }
+-                    Ok(data)
+-                };
+-                if let Some(out)=snapshot {
+-                    *out=mapped_read(work,images[0].region)?;
++                let result = (|| {
++                    if let Some(check) = loader.check_range {
++                        init(work, 3)?;
++                        for s in &plan.sectors {
++                            call(work, check, [s.start, s.size, 0], loader.program_ms)?;
++                        }
++                        finish(work, 3)?;
++                    }
++                    // Use the download ABI's verify operation to establish
++                    // memory-mapped read mode. Never read XIP in erase/program mode.
++                    let mapped_read = |arm: &mut Self, s: Range| -> Result<Vec<u8>, String> {
++                        if loader.flash_api.is_some() {
++                            init(arm,3)?;
++                            let bytes = arm.controller_pages(loader, layout, s, invoke)?;
++                            finish(arm,3)?;
++                            return Ok(bytes);
++                        }
++                        if !xip {
++                            return arm.read_flash_sector(s.start, s.size as usize);
++                        }
++                        init(arm, 3)?;
++                        let data = arm.read_flash_sector(s.start, s.size as usize)?;
++                        finish(arm, 3)?;
++                        if arm.read_flash_sector(s.start, s.size as usize)? != data {
++                            return Err(format!(
++                                "XIP mapping changed after UnInit at {:#x}",
++                                s.start
++                            ));
++                        }
++                        Ok(data)
++                    };
++                    if let Some(out)=snapshot {
++                        *out=mapped_read(work,images[0].region)?;
++                        completed.set(true);
++                        return Ok(());
++                    }
++                    for part in images {
++                        let s = part.region;
++                        check_setup(work, layout)?;
++                        if !xip && loader.flash_api.is_none() {
++                            init(work, 1)?;
++                        }
++                        if mapped_read(work, s)? != before[&s.start]
++                            || work.patch_guard(reset, core, controller)? != state
++                        {
++                            return Err("Sector or context changed before debug erase".into());
++                        }
++                        if xip || loader.flash_api.is_some() {
++                            init(work, 1)?;
++                        }
++                        call(work, loader.erase_sector, [s.start, 0, 0], loader.erase_ms)?;
++                        finish(work, 1)?;
++                        // Match the download path for internal CMSIS loaders. Between
++                        // erase and ProgramPage the debug bus can see stale lines or
++                        // uninitialised ECC. Only the FLM can check blank memory.
++                        // Keep the full post-UnInit comparison before restoring PC.
++                        if let Some(check) = loader.erase_check() {
++                            init(work, 3)?;
++                            call(work, check, [s.start, s.size, loader.erased.into()], loader.erase_ms)?;
++                            finish(work, 3)?;
++                        } else if (!generic || xip) && mapped_read(work, s)?.iter().any(|&b| b != loader.erased) {
++                            return Err("Debug erase failed verification".into());
++                        }
++                        init(work, 2)?;
++                        for (address, bytes) in page_chunks(loader, s, &part.bytes) {
++                            if bytes.iter().all(|&b| b == loader.erased) {
++                                continue;
++                            }
++                            if !work.patch_halt(reset)? {
++                                return Err("Lost halt before FLM buffer upload".into());
++                            }
++                            work.write_debug_ram(layout.buffer, bytes)?;
++                            if work.read(layout.buffer, bytes.len())? != bytes {
++                                return Err("Debug FLM buffer mismatch".into());
++                            }
++                            call(
++                                work,
++                                loader.program_page,
++                                [address, bytes.len() as u32, layout.buffer],
++                                loader.program_ms,
++                            )?;
++                        }
++                        finish(work, 2)?;
++                        if mapped_read(work, s)? != part.bytes {
++                            return Err("Debug sector verification failed".into());
++                        }
++                    }
+                     completed.set(true);
+-                    return Ok(());
+-                }
+-                for part in images {
+-                    let s = part.region;
+-                    check_setup(work, layout)?;
+-                    if !xip && loader.flash_api.is_none() {
+-                        init(work, 1)?;
+-                    }
+-                    if mapped_read(work, s)? != before[&s.start]
+-                        || work.patch_guard(reset, core, controller)? != state
+-                    {
+-                        return Err("Sector or context changed before debug erase".into());
+-                    }
+-                    if xip || loader.flash_api.is_some() {
+-                        init(work, 1)?;
+-                    }
+-                    call(work, loader.erase_sector, [s.start, 0, 0], loader.erase_ms)?;
+-                    finish(work, 1)?;
+-                    // Match the download path for internal CMSIS loaders. Between
+-                    // erase and ProgramPage the debug bus can see stale lines or
+-                    // uninitialised ECC. Only the FLM can check blank memory.
+-                    // Keep the full post-UnInit comparison before restoring PC.
+-                    if generic && !xip {
+-                        if let Some(check) = loader.blank_check.or_else(|| loader.flash_api.map(|api| api.verify_erase)) {
+-                            init(work, 3)?;
+-                            call(work, check, [s.start, s.size, u32::from(loader.erased)], loader.erase_ms)?;
+-                            finish(work, 3)?;
+-                        }
+-                    } else if mapped_read(work, s)?.iter().any(|&b| b != loader.erased) {
+-                        return Err("Debug erase failed verification".into());
+-                    }
+-                    init(work, 2)?;
+-                    for (address, bytes) in page_chunks(loader, s, &part.bytes) {
+-                        if bytes.iter().all(|&b| b == loader.erased) {
+-                            continue;
+-                        }
+-                        if !work.patch_halt(reset)? {
+-                            return Err("Lost halt before FLM buffer upload".into());
+-                        }
+-                        work.write_debug_ram(layout.buffer, bytes)?;
+-                        if work.read(layout.buffer, bytes.len())? != bytes {
+-                            return Err("Debug FLM buffer mismatch".into());
+-                        }
+-                        call(
+-                            work,
+-                            loader.program_page,
+-                            [address, bytes.len() as u32, layout.buffer],
+-                            loader.program_ms,
+-                        )?;
+-                    }
+-                    finish(work, 2)?;
+-                    if loader.flash_api.is_some() {
+-                        init(work, 3)?;
+-                        let actual = work.controller_pages(loader, layout, s, invoke)?;
+-                        if actual != part.bytes {
+-                            return Err(format!("FLM controller readback mismatch at {:#010x}", s.start));
+-                        }
+-                        finish(work, 3)?;
+-                    } else if mapped_read(work, s)? != part.bytes {
+-                        return Err("Debug sector verification failed".into());
+-                    }
+-                }
+-                completed.set(true);
+-                Ok(())
++                    Ok(())
++                })();
++                // A failed read, program or verify must leave its initialized phase.
++                // finish uses the same halt/reset checks and is never retried.
++                match phase.get() {
++                    Some(mode) => combine(result, finish(work, mode), "Debug FLM UnInit"),
++                    None => result,
++                }
+             },
+         );
+         self.with_flm_trace(&reset, trace, transaction)?;
+--- a/third_party/probex-backend/crates/probex-cortex/src/cortex_patch.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/cortex_patch.rs
+@@ -244,7 +244,7 @@
+     let (p, target) = if id >> 30 == 1 {
+         let layout = generic(id).ok_or("No matching Flashloader bank")?;
+         if layout.device != device || layout.size != journal.identity[1] {
+-            return Err("Wrong Flashloader backup".into());
++            return Err("Flashloader identity mismatch".into());
+         }
+         let (i, j) = location(id).ok_or("Unknown Flashloader bank")?;
+         let catalog = Catalog::bundled_shared();
+--- a/third_party/probex-backend/crates/probex-cortex/src/cortex_flash.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/cortex_flash.rs
+@@ -418,7 +418,7 @@
+             || self.addresses.is_empty()
+             || live.len() != self.original.len()
+         {
+-            return Err("Wrong device or incomplete Flash backup".into());
++            return Err("Wrong device or incomplete Flash instruction data".into());
+         }
+         let (start, limit) = bounds(self.identity);
+         let erased =
+--- a/crates/probex-runtime/src/engine/cortex_point.rs
++++ b/crates/probex-runtime/src/engine/cortex_point.rs
+@@ -154,7 +154,7 @@
+             _ => return Ok(wire.arm_native_command(hz, ap, op)?),
+         };
+         if !points.ready() {
+-            return Err(failed("Restore Flash backups before execution".into()));
++            return Err(failed("Restore original Flash instructions from the ELF before execution".into()));
+         }
+         let route = points.route();
+         let command = |wire: &mut probex_core::Session, hz, ap, op| -> Result<ArmNativeReceipt,SessionError> {
+--- a/third_party/probex-backend/crates/probex-core/src/session/arm.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/arm.rs
+@@ -368,7 +368,7 @@
+
+ #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+ pub struct ArmRttReply {
+-    pub confirmed: u16,
++    pub confirmed: usize,
+     pub peer_offset: u32,
+     pub next_host_offset: u32,
+     pub data: Vec<u8>,
+@@ -1424,8 +1424,7 @@
+                     result.next_host_offset = part.next_host_offset;
+                     result.data.extend(part.data);
+                 }
+-                result.confirmed = result.data.len().try_into()
+-                    .map_err(|_| ProberError::Protocol("Arm RTT window exceeds receipt capacity".into()))?;
++                result.confirmed = result.data.len();
+                 return Ok(result);
+             }
+         }
+@@ -1924,7 +1923,7 @@
+         }
+         let data = response[14..].to_vec();
+         Ok(ArmRttReply {
+-            confirmed,
++            confirmed: usize::from(confirmed),
+             peer_offset,
+             next_host_offset,
+             data,
+--- a/crates/probex-mcp/src/tools/flash_monitor/rtt.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/rtt.rs
+@@ -152,7 +152,7 @@
+             (data.len() as u16, data)
+         };
+         Ok(ArmRttReply {
+-            confirmed,
++            confirmed: usize::from(confirmed),
+             peer_offset,
+             next_host_offset,
+             data,

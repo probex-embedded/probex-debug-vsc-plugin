@@ -1,0 +1,137 @@
+--- a/third_party/probex-backend/crates/probex-core/src/lib.rs
++++ b/third_party/probex-backend/crates/probex-core/src/lib.rs
+@@ -105,6 +105,12 @@
+ pub use probex_proto::{ExactMemoryReceipt, ExactMemoryStage, EXACT_MEMORY_MAX_BYTES};
+
+ // Each stdio adapter owns one launch image. Never reopen a rebuilt ELF mid-session.
++// One serialized stdio worker per debug connection. Count actual work only.
++pub static FLASH_PROGRESS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++pub fn flash_advanced() {
++    FLASH_PROGRESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++}
++
+ static LAUNCH_IMAGE: std::sync::OnceLock<Vec<(u32,Vec<u8>)>>=std::sync::OnceLock::new();
+ pub fn set_launch_image(parts:Vec<(u32,Vec<u8>)>){
+     let _=LAUNCH_IMAGE.set(parts);
+--- a/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
+@@ -2558,6 +2558,7 @@
+                 }
+             }
+             page.copy_from_slice(&self.read(layout.buffer, len)?);
++            probex_core::flash_advanced();
+         }
+         Ok(result)
+     }
+@@ -3604,6 +3605,7 @@
+                 for (i, sector) in sectors.iter().enumerate() {
+                     if !skip_erase[i] {
+                         arm.check_cancel()?;
++                        probex_core::flash_advanced();
+                         arm.checked_call(loader, layout, check,
+                             [sector.start, sector.size, loader.erased.into()], loader.erase_ms)?;
+                     }
+--- a/crates/probex-runtime/src/engine/mod.rs
++++ b/crates/probex-runtime/src/engine/mod.rs
+@@ -1651,7 +1651,7 @@
+                         &plan,
+                         segments,
+                         &cancel,
+-                        |_| {},
++                        |_| probex_core::flash_advanced(),
+                     )
+                     .map_err(|reason| SessionError::FlashFailed { reason });
+                     let _ = respond_to.send(result);
+--- a/crates/probex-runtime/src/engine/flash_timing.rs
++++ b/crates/probex-runtime/src/engine/flash_timing.rs
+@@ -13,6 +13,7 @@
+
+ impl FlashClock {
+     pub(super) fn observe(&mut self, phase: FlashPhase, elapsed: Duration) {
++        probex_core::flash_advanced();
+         match phase {
+             FlashPhase::Execute if self.execute.is_none() && self.cleanup.is_none() => {
+                 self.execute = Some(elapsed);
+--- a/crates/probex-mcp/src/main.rs
++++ b/crates/probex-mcp/src/main.rs
+@@ -161,7 +161,7 @@
+     match cli.transport {
+         TransportArg::Stdio => {
+             let stdout = io::stdout();
+-            let writer = stdout.lock();
++            let writer = stdout;
+             if let Err(err) = server.run_stdio_interactive(writer) {
+                 if err.kind() == io::ErrorKind::BrokenPipe {
+                     return;
+--- a/crates/probex-mcp/src/mcp.rs
++++ b/crates/probex-mcp/src/mcp.rs
+@@ -53,12 +53,12 @@
+     }
+
+     /// Serve newline-delimited JSON-RPC until EOF or a transport error.
+-    pub fn run_stdio<R: BufRead, W: Write>(&mut self, reader: R, writer: W) -> std::io::Result<()> {
++    pub fn run_stdio<R: BufRead, W: Write + Send>(&mut self, reader: R, writer: W) -> std::io::Result<()> {
+         self.serve_lines(reader.split(b'\n'), writer)
+     }
+
+     /// A reader thread receives cancellation during synchronous tool calls.
+-    pub fn run_stdio_interactive<W: Write>(&mut self, writer: W) -> std::io::Result<()> {
++    pub fn run_stdio_interactive<W: Write + Send>(&mut self, writer: W) -> std::io::Result<()> {
+         let cancel_requests = self.ctx.cancel_requests.clone();
+         let cancel_client = self.ctx.cancel_client.clone();
+         let (tx, rx) = mpsc::channel();
+@@ -93,7 +93,7 @@
+     fn serve_lines(
+         &mut self,
+         lines: impl IntoIterator<Item = std::io::Result<Vec<u8>>>,
+-        mut writer: impl Write,
++        mut writer: impl Write + Send,
+     ) -> std::io::Result<()> {
+         // IDE restarts can close the output pipe before stdin. Always release
+         // sessions, including when a buffered write or flush fails.
+@@ -101,7 +101,44 @@
+             let bytes = bytes?;
+             let replies = match std::str::from_utf8(without_bom(&bytes)) {
+                 Ok(line) if line.trim().is_empty() => return Ok(()),
+-                Ok(line) => self.handle_line_frames(line.trim()),
++                Ok(line) => {
++                    let line = line.trim();
++                    let progress = line.contains("progressToken").then(|| {
++                        let req = serde_json::from_str::<Value>(line).ok()?;
++                        if req["params"]["name"] != "probex_flash" { return None; }
++                        extract_progress_token(&req)
++                    }).flatten();
++                    if let Some(token) = progress {
++                        // Only this request owns stdout until its final reply.
++                        // Wake immediately on completion, even for short operations.
++                        let output = &mut writer;
++                        let read = || probex_core::FLASH_PROGRESS.load(std::sync::atomic::Ordering::Relaxed);
++                        let start = read();
++                        std::thread::scope(|scope| {
++                            let (done, wait) = mpsc::channel::<()>();
++                            scope.spawn(move || {
++                                let mut last = start;
++                                while let Err(mpsc::RecvTimeoutError::Timeout) =
++                                    wait.recv_timeout(std::time::Duration::from_secs(1))
++                                {
++                                    let current = read();
++                                    if current == last { continue; }
++                                    last = current;
++                                    // handle_line_frames emits the final 1/1 notification.
++                                    let progress = 1.0 - 1.0 / (1.0 + current.wrapping_sub(start) as f64);
++                                    let frame = json!({"jsonrpc":"2.0","method":"notifications/progress",
++                                        "params":{"progressToken":token,"progress":progress,"total":1}});
++                                    if writeln!(output, "{frame}").and_then(|_| output.flush()).is_err() { break; }
++                                }
++                            });
++                            let frames = self.handle_line_frames(line);
++                            drop(done);
++                            frames
++                        })
++                    } else {
++                        self.handle_line_frames(line)
++                    }
++                },
+                 Err(_) => vec![json!({
+                     "jsonrpc": "2.0", "id": null,
+                     "error": {"code": -32700, "message": "Expected UTF-8 JSON-RPC input"}

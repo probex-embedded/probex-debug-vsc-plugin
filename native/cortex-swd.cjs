@@ -320,10 +320,10 @@ class CortexBoard extends TargetBoard {
       }while(wait && result.receipt.status==="Timeout" && performance.now()<end);
       expected=result.receipt.stop_id;
       if(name==="step" && result.core.halted)stepped++;
-      if(result.receipt.status!=="Ok" || result.receipt.cleanup!=="Ok" || (result.core.dfsr&30))break;
+      if(result.core.reset_sticky || result.core.lockup || result.receipt.status!=="Ok" || result.receipt.cleanup!=="Ok" || (result.core.dfsr&30))break;
     }
     const {core,receipt}=result;
-    const state=core.halted?"halted":"running";
+    const state=core.reset_sticky || core.lockup?"uncertain":core.halted?"halted":"running";
     const snapshot={...receipt,...core,ap:this.ap,status:receipt.status.toUpperCase(),cleanup:receipt.cleanup.toUpperCase()};
     const observation={state,pc:receipt.pc,stop_id:receipt.stop_id};
     return {...snapshot,...(name==="step" && {stepped}),state,observation,stop_snapshot:snapshot,stopped:result.stopped??core.halted};
@@ -333,6 +333,13 @@ class CortexBoard extends TargetBoard {
       (await this.client.call("core_control",{action,ap:this.ap,...options})).result;
     const receipt=r?.stop_snapshot??r;
     const obs=r?.observation;
+    if(action==="status" && this.target.request==="launch" && !this.originalState){
+      const initial={ap:this.ap,base:this.connection.apv2?.base,state:obs?.state,
+        dhcsr:receipt?.dhcsr,dfsr:receipt?.dfsr,reset_sticky:receipt?.reset_sticky,
+        lockup:receipt?.lockup,status:receipt?.status};
+      (this.protocol.initialStatus??=[]).push(initial);
+      console.debug("ProbeX Cortex-M launch",JSON.stringify(initial));
+    }
     const timedOut=action==="wait_stop" && r?.stopped===false && receipt?.status==="TIMEOUT";
     if(action==="status" && receipt?.status==="IO_FAULT" && this.target.request==="launch" &&
        !this.originalState && !this.target.connectUnderReset)
@@ -363,7 +370,9 @@ class CortexBoard extends TargetBoard {
     }
     this.lastObservation=obs;
     if(action==="status" && !this.originalState){
-      this.originalState=obs.state;
+      // A stale reset indication is not an execution state. A locked CPU
+      // wasn't stopped by the user and needs to run after the launch reset.
+      if(!receipt.reset_sticky)this.originalState=receipt.lockup?"running":obs.state;
       this.originalDebug=receipt.debug_enabled;
     }
     return r;

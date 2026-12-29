@@ -74,6 +74,11 @@ class ProbeClient {
     lines.on("line",line=>{
       let response;
       try {response=JSON.parse(line)} catch {return}
+      if(response?.method==="notifications/progress"){
+        const {progressToken,progress}=response.params??{};
+        this.pending.get(progressToken)?.advance?.(progress);
+        return;
+      }
       const pending=this.pending.get(response?.id);
       if (!pending) return;
       this.pending.delete(response.id);
@@ -99,12 +104,29 @@ class ProbeClient {
     if(this.closed) return Promise.reject(this.closed);
     return new Promise((resolve,reject)=>{
       const id=++this.id;
+      const flash=params.name==="probex_flash";
+      if(flash)params={...params,_meta:{...params._meta,progressToken:id}};
       const request=JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n";
-      // A timed-out operation may still be in flight. Do not queue a reset,
-      // restore or a second Flash program behind an operation of unknown state.
-      const timer=setTimeout(()=>this.close(Error((params.name??method)+pxText(" 响应超时，会话已关闭"))),
-        params.name==="probex_flash"?60000:10000);
-      this.pending.set(id,{resolve,reject,timer});
+      const pending={resolve,reject};
+      const lost=()=>this.close(Error((params.name??method)+pxText(" 响应超时，会话已关闭")));
+      if(flash){
+        // Only measured progress extends the idle deadline. Cancel once and
+        // allow the backend to unwind the FLM before closing a stalled worker.
+        let last=-1;
+        pending.advance=value=>{
+          if(!Number.isFinite(value) || value<=last)return;
+          last=value;
+          clearTimeout(pending.timer);
+          pending.timer=setTimeout(()=>{
+            delete pending.advance;
+            pending.timer=setTimeout(lost,10000);
+            this.send(JSON.stringify({jsonrpc:"2.0",method:"notifications/cancelled",
+              params:{requestId:id,reason:"Flash progress stalled"}})+"\n");
+          },60000);
+        };
+        pending.advance(0);
+      }else pending.timer=setTimeout(lost,10000);
+      this.pending.set(id,pending);
       this.send(request);
     });
   }
@@ -690,12 +712,19 @@ class Board extends TargetBoard {
       banks.push({name:bank.name,base:hex(bank.start),sectorSize:bank.sectorSize,capacity:geometry.total_size});
       // Compare while the selected loader still maps this bank.
       for(const {start,end} of ranges){
-        for(let address=start;address<end;address+=bank.sectorSize){
-          const data=await this.read(address,bank.sectorSize);
+        for(let address=start;address<end;){
+          const limit=t.flashRecovery?.windowEnd?.(address,bank.sectorSize,end)??address+bank.sectorSize;
+          const base=address,parts=[];
+          for(let at=address;at<limit;at+=bank.sectorSize)parts.push(await this.read(at,bank.sectorSize));
+          const data=parts.length===1?parts[0]:Buffer.concat(parts);
           const next=overlay(address,data,loads);
           t.flashRecovery?.merge(address,data,next,loads);
-          if(next.equals(data))skipped.push(hex(address));
-          else dirty.push({address,data:next});
+          for(const part of parts){
+            const bytes=next.subarray(address-base,address-base+part.length);
+            if(bytes.equals(part))skipped.push(hex(address));
+            else dirty.push({address,data:bytes});
+            address+=bank.sectorSize;
+          }
         }
       }
     }

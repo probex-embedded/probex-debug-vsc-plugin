@@ -266,7 +266,7 @@ class Instruments {
     if(!this.current()) return false;
     protocol.rttReads++;
     // A subscription may drain more than one ring during the same window.
-    if(!Number.isInteger(res.bytes) || res.bytes<0 || res.bytes>(live?65535:limit) ||
+    if(!Number.isSafeInteger(res.bytes) || res.bytes<0 || (!live && res.bytes>limit) ||
         res.channel!=null && res.channel!==rtt.upChannel) throw pxText.error("RTT 上行返回通道或长度不匹配");
     // A SEGGER ring leaves one byte empty. Drain a saturated ring on
     // the next scheduler tick, yielding to pending debug commands first.
