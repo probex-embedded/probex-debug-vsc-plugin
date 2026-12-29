@@ -259,11 +259,14 @@ class Instruments {
     if(!rtt.up) return pending;
     if(!this.current()) return false;
     const limit=Math.min(rtt.up,32768);
+    const live=rtt.streaming && this.adapter.session.phase==="running" &&
+      this.target.connection?.transport==="swd" && !this.target.connection.apv2;
     const res=await this.board.client.call("rtt",{action:"read",control_addr:rtt.address,...this.rttPort(),
-      channel:rtt.upChannel,limit,format:"base64"});
+      channel:rtt.upChannel,limit,format:"base64",...(live && {live:true})});
     if(!this.current()) return false;
     protocol.rttReads++;
-    if(!Number.isInteger(res.bytes) || res.bytes<0 || res.bytes>limit ||
+    // A subscription may drain more than one ring during the same window.
+    if(!Number.isInteger(res.bytes) || res.bytes<0 || res.bytes>(live?65535:limit) ||
         res.channel!=null && res.channel!==rtt.upChannel) throw pxText.error("RTT 上行返回通道或长度不匹配");
     // A SEGGER ring leaves one byte empty. Drain a saturated ring on
     // the next scheduler tick, yielding to pending debug commands first.
@@ -329,7 +332,8 @@ class Instruments {
     const res=await this.board.client.call("periodic_dump",{
       regions,sample_count:count,period_us:1e6/rate,
       samples_per_frame:Math.min(this.data.sampling?.perFrame?.[rate]??0,count),
-      preview_limit:count,strict:true,decode:"u32_le"
+      preview_limit:count,strict:true,decode:"u32_le",
+      ...(this.target.connection?.transport==="swd" && !this.target.connection.apv2 && {live:true})
     });
     if(this.window!==window || !this.current()) return false;
     const frame=waveform(res,window,protocol.captures+1,sampleVariables);

@@ -52,7 +52,7 @@ function statistics(rows,i,type) {
 function waveform(result,window,id,variables) {
   const {rate,count,trigger}=window;
   const {regions,fields,bytes}=window.fields?window:sampleLayout(variables);
-  if(result.strict!==true || result.captured_sets!==count || result.preview_truncated ||
+  if((result.strict!==true && result.timing!=="probe_ticks") || result.captured_sets!==count || result.preview_truncated ||
       !Array.isArray(result.samples) || result.samples.length!==count ||
       !Number.isFinite(result.probe_cpu_hz) || result.probe_cpu_hz<=0 ||
       !Number.isFinite(result.achieved_hz) || result.achieved_hz<=0 ||

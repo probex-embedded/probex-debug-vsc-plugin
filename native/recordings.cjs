@@ -147,9 +147,12 @@ async function recordSystemView(a,live,file,token,progress,timeline){
     if((r.accepted_bytes??r.confirmed_bytes)!==1 || r.channel!=null && r.channel!==index)
       throw pxText.error("RTT 下行返回通道或长度不匹配");
   }
-  const receive=()=>a.enqueue(async()=>{
+  const receive=(stream=false)=>a.enqueue(async()=>{
     if(!active())return;
-    const res=await request({action:"read",control_addr:address,limit:Math.min(capacity,32768),format:"base64"});
+    const connection=live.target.connection;
+    const push=stream && connection?.transport==="swd" && !connection.apv2;
+    const res=await request({action:"read",control_addr:address,limit:Math.min(capacity,32768),format:"base64",
+      ...(push && {live:true})});
     const data=Buffer.from(res.data_base64??"","base64");
     if(data.length!==res.bytes || res.channel!=null && res.channel!==index)throw pxText.error("RTT 上行返回通道或长度不匹配");
     return data;
@@ -189,7 +192,7 @@ async function recordSystemView(a,live,file,token,progress,timeline){
       }
     }
     while(await waitForRun()){
-      const chunk=await receive();
+      const chunk=await receive(true);
       if(!chunk)continue;
       if(chunk.length){
         timeline?.feed(chunk,index);
