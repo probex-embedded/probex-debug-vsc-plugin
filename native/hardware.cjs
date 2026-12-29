@@ -42,7 +42,7 @@ function binary() {
 // One stdio connection owns a session from launch until detach. Chat never
 // opens the USB interface or performs a second read of a changing target.
 class ProbeClient {
-  constructor(elf,exe=binary(),flash=[],passive=false,start=spawn,isa="",dfp) {
+  constructor(elf,exe=binary(),flash=[],passive=false,start=spawn,isa="",dfp,launchElf=elf) {
     if(passive) this.requests=Object.create(null);
     const args=["--transport","stdio","--daemon","off","--toolset","debug"];
     for(const range of flash.length?flash:[null])
@@ -51,7 +51,7 @@ class ProbeClient {
     for(const root of new Set([dfp].flat().filter(Boolean).map(file=>path.dirname(file))))
       args.push("--allow-artifact-root",root);
     const child=this.child=start(exe,args,{cwd:path.dirname(exe),windowsHide:true,
-      env:{...process.env,PROBEX_PASSIVE_ATTACH:passive?"1":"0",
+      env:{...process.env,PROBEX_LAUNCH_ELF:!passive && flash.length?launchElf:undefined,PROBEX_PASSIVE_ATTACH:passive?"1":"0",
         PROBEX_RV32_XANDES:/xandes/i.test(isa)?"1":"0"}});
     this.pending=new Map();
     this.disconnectListeners=new Set();
@@ -461,7 +461,9 @@ class Board extends TargetBoard {
   }
   async write({address,data}) {
     await writeCpuRam(this.client,this.target.plan,address,data);
-    if(!data.equals(await this.cpuBytes(address,data.length))) throw Error(pxText("RAM 回读校验失败 {0}",hex(address)));
+    const offset=address%4;
+    const bytes=await this.cpuBytes(address-offset,Math.ceil((offset+data.length)/4)*4);
+    if(!data.equals(bytes.subarray(offset,offset+data.length))) throw Error(pxText("RAM 回读校验失败 {0}",hex(address)));
   }
   async readPeripheral(address,width=4) {
     // Exact SBA is a single confirmed transaction. Never burst, prefetch
@@ -573,15 +575,7 @@ class Board extends TargetBoard {
     const t=this.target;
     const ranges=t.plan.ranges.filter(r=>r.type==="ram");
     if(!ranges.length)return;
-    const saved=await this.chunks(alignedRanges({ranges},4),4096,this.cpuBytes);
-    this.backup={saved:[]};
-    for(const segment of saved) {
-      const {address,data}=segment;
-      this.backup.saved.push(segment);
-      await this.write({address,data:overlay(address,data,loads)});
-    }
-    // Reset only after all segments have verified. A failed transfer can
-    // still restore the old bytes and resume the interrupted program.
+    for(const segment of loads)await this.write(segment);
     if(reset)await this.resetAndHalt();
     await this.control("fence_i");
     if(!enter)return;
@@ -599,29 +593,30 @@ class Board extends TargetBoard {
   }
   async loadFlash(loads,windows=flashBanks(this.target)) {
     const t=this.target;
-    const sectors=[],banks=[];
+    const banks=[],dirty=[],skipped=[];
     this.resetOnExit=true;
-    // The optional XPI1 and XPI0 Hybrid windows can have different physical
-    // bases. Select each loader before touching its memory-mapped NOR and do
-    // not program anything until every bank has supplied a complete backup.
+    // Check all bank geometries before issuing the first erase.
     for(const [bank,ranges] of windows){
       const {geometry}=await this.client.call("flash",{action:"geometry",board:t.board,address:hex(bank.start)});
       if(geometry?.sector_size!==bank.sectorSize || !Number.isSafeInteger(geometry.total_size) ||
          ranges.some(r=>r.end>bank.start+geometry.total_size))
         throw Error(bank.name+pxText(" 板载 Flash 容量或扇区大小与加载计划不符"));
       banks.push({name:bank.name,base:hex(bank.start),sectorSize:bank.sectorSize,capacity:geometry.total_size});
-      sectors.push(...await this.chunks(ranges,bank.sectorSize));
+      // Compare while the selected loader still maps this bank.
+      for(const {start,end} of ranges){
+        for(let address=start;address<end;address+=bank.sectorSize){
+          const data=await this.read(address,bank.sectorSize);
+          const next=overlay(address,data,loads);
+          t.flashRecovery?.merge(address,data,next,loads);
+          if(next.equals(data))skipped.push(hex(address));
+          else dirty.push({address,data:next});
+        }
+      }
     }
-    this.rollback=[];
-    t.flash={banks,changed:[],skipped:[]};
+    t.flash={banks,changed:[],skipped:skipped.reverse()};
     if(banks.length===1)Object.assign(t.flash,{sectorSize:banks[0].sectorSize,capacity:banks[0].capacity});
-    // Program the boot configuration last. Preserve every byte outside PT_LOAD.
-    for(const sector of sectors.reverse()) {
-      const {address,data}=sector;
-      const next=overlay(address,data,loads);
-      if(next.equals(data)) { t.flash.skipped.push(hex(address)); continue }
-      this.rollback.push(sector);
-      await this.program(address,next);
+    for(const {address,data} of dirty.reverse()){
+      await this.program(address,data);
       t.flash.changed.push(hex(address));
     }
     await this.resetAndHalt();
@@ -691,7 +686,10 @@ class Board extends TargetBoard {
     // The Flash algorithm uses scratch RAM and resets the target. Install
     // file-backed RAM ranges afterwards. A Flash LMA copied to a RAM VMA
     // belongs to the boot process, not to the direct RAM writes.
-    if(windows.size)await this.loadFlash(payload.flash,windows);
+    if(windows.size){
+      await this.loadFlash(payload.flash,windows);
+      await t.flashRecovery?.downloaded();
+    }
     const resetRam=require("./drivers.cjs").resetStage(t,t.plan)==="ram";
     if(t.postResetScript){
       if(resetRam)await this.resetAndHalt();
@@ -702,8 +700,7 @@ class Board extends TargetBoard {
     const initial=await this.capture(obs);
     if(initial.pc!==t.stopAddress) throw Error(pxText("启动 PC 与 ELF 不符"));
     t.download=loads.map(s=>({address:hex(s.address),bytes:s.data.length,verified:true}));
-    this.rollback=undefined;
-    if(windows.size && !this.backup)this.resetOnExit=false;
+    if(windows.size && !payload.ram.length)this.resetOnExit=false;
     return initial;
   }
   async watch(point,enable) {
@@ -746,12 +743,9 @@ class Board extends TargetBoard {
       } else if(this.originalState) {
         if((await this.control("status")).state==="running") await this.control("halt");
         await this.removeFlashPoints();
+        await this.target.flashRecovery?.released();
         for(const point of this.watches.values())await this.watch(point,false);
         for(const address of this.points) await this.point(address,false);
-        if(this.rollback?.length) {
-          for(const {address,data} of this.rollback) await this.program(address,data);
-        }
-        if(this.backup) for(const segment of this.backup.saved) await this.write(segment);
         if(this.resetOnExit) {
           await this.control("reset",{reset_kind:"ndm",halt_on_reset:this.originalState==="halted"});
         } else if(this.originalState==="running") await this.control("resume");

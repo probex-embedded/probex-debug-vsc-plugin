@@ -97,15 +97,18 @@ function staging(){
   }};
 }
 
-async function program(b,window,data){
+function flashTarget(b,{bank,start}){
   const {plan}=b.target;
-  const {bank,start}=window;
+  return {...(plan.dfp && {dfp:plan.dfp}),device:plan.chip,vendor:plan.dfp?undefined:plan.vendor,
+    core:plan.core,processor:plan.processor,ap:b.ap,flash_base:bank.start,address:start};
+}
+async function program(b,window,data){
+  const {start}=window;
   const file=b.stage.file;
   fs.writeFileSync(file,data,{mode:0o600,flag:"wx"});
   try{
     // The host runtime resolves the FLM from the selected DFP or its catalog.
-    const receipt=await b.client.call("flash",{action:"program",...(plan.dfp && {dfp:plan.dfp}),device:plan.chip,vendor:plan.dfp?undefined:plan.vendor,
-      core:plan.core,processor:plan.processor,ap:b.ap,flash_base:bank.start,address:start,
+    const receipt=await b.client.call("flash",{action:"program",...flashTarget(b,window),
       file_path:file,verify:true,erase:true,confirm:true,reset_and_run:false});
     if(!receipt.programmed || receipt.ap!==b.ap || receipt.reset_and_run)
       throw pxText.error("Flash 写入校验失败 {0}",hex(start));
@@ -113,7 +116,6 @@ async function program(b,window,data){
     fs.unlinkSync(file);
   }
   await b.selectView();
-  if(!data.equals(await b.read(start,data.length)))throw pxText.error("Flash 写入校验失败 {0}",hex(start));
 }
 async function writeRam(b,address,data){
   await b.writeBytes(address,data);
@@ -142,7 +144,7 @@ function flashRuns(window,bytes,data){
   }
   return runs.map(run=>{
     const lo=run.window.start-start,hi=run.window.end-start;
-    return {...run,bytes:bytes.subarray(lo,hi),data:data.subarray(lo,hi)};
+    return {...run,data:data.subarray(lo,hi)};
   });
 }
 
@@ -159,26 +161,26 @@ async function transfer(b){
   else if(status.state!=="halted")throw pxText.error("无法读取停机地址");
   if(t.connection.dfpLaunch)await b.client.call("session_manage",{action:"dfp_after_halt"});
   if(t.initScript)await require("./init-script.cjs").run(b);
-  const saved=await b.chunks(ram);
   const runs=[];
-  for(const window of flash){
-    const bytes=await b.read(window.start,window.end-window.start);
-    const data=overlay(window.start,bytes,payload.flash);
-    for(const run of flashRuns(window,bytes,data))runs.push(run);
-  }
   b.resetOnExit=true;
-  b.rollback=[];
-  // Program the lowest addresses (usually the boot vectors) last.
-  for(const {window,bytes,data,changed} of [...runs].reverse()){
-    if(!changed)continue;
-    b.rollback.push({window,bytes});
-    await program(b,window,data);
+  // Compare and merge only the current window. The FLM owns final verification.
+  for(const window of [...flash].reverse()){
+    const length=window.end-window.start;
+    const result=await b.client.call("flash",{action:"read",...flashTarget(b,window),length});
+    const bytes=result.mapped===true?await b.read(window.start,length):Buffer.from(result.bytes);
+    const data=overlay(window.start,bytes,payload.flash);
+    t.flashRecovery?.merge(window.start,bytes,data,payload.flash);
+    for(const run of flashRuns(window,bytes,data).reverse()){
+      if(run.changed)await program(b,run.window,run.data);
+      runs.unshift({changed:run.changed,sectors:run.sectors});
+    }
   }
   if(runs.length){
     const banks=Array.from(new Set(flash.map(w=>w.bank)),bank=>({
       name:bank.name,base:hex(bank.start),capacity:bank.end-bank.start,loader:bank.loader,
       ...(bank.sectors.length===1?{sectorSize:bank.sectors[0][1]}:{sectors:bank.sectors})}));
     t.flash={banks,changed:[],skipped:[]};
+    await t.flashRecovery?.downloaded();
     for(const {sectors,changed} of runs){
       const list=t.flash[changed?"changed":"skipped"];
       for(const address of sectors)list.push(hex(address));
@@ -187,10 +189,8 @@ async function transfer(b){
   }
   await b.resetAndHalt();
   if(t.postResetScript)await require("./init-script.cjs").run(b,"postResetScript");
-  b.restoreRam=[];
-  for(const {address,data} of saved){
-    b.restoreRam.push({address,data});
-    await writeRam(b,address,overlay(address,data,payload.ram));
+  for(const {address,data} of payload.ram){
+    for(let i=0;i<data.length;i+=4096)await writeRam(b,address+i,data.subarray(i,i+4096));
   }
   if(t.secondaryCores?.length)await require("./secondary.cjs").start(b);
   if(vector)await b.enter(vector);
@@ -199,18 +199,12 @@ async function transfer(b){
   const initial=await b.capture(obs);
   if(!initial.vectorCatch && initial.pc!==t.stopAddress)throw pxText.error("启动 PC 与 ELF 不符");
   t.download=loads.map(s=>({address:hex(s.address),bytes:s.data.length,verified:true}));
-  b.rollback=undefined;
   b.resetOnExit=!!ram.length;
   return initial;
 }
 
 async function restore(b){
   if(b.startedPeers?.length)await require("./secondary.cjs").stop(b);
-  for(const {window,bytes} of b.rollback??[]){
-    await b.selectView();
-    if(!(await b.read(window.start,bytes.length)).equals(bytes))await program(b,window,bytes);
-  }
-  for(const {address,data} of b.restoreRam??[])await writeRam(b,address,data);
   if(b.resetOnExit)await b.resetAndHalt();
   if(b.originalState==="running" && (b.pausedByUs || b.lastObservation?.state==="halted"))await b.control("resume");
 }

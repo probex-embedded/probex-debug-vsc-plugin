@@ -542,6 +542,7 @@ exports.activate = function activate(context) {
       const t=await prepareHardwareTarget(config,folder,++generation);
       try{
         Object.assign(t,scripts);
+        Object.defineProperty(t,'flashRecovery',{value:require('./native/flash-recovery.cjs').recovery(t,context.globalState)});
         t.catchFaults=config.catchFaults===true && t.request==="launch" && t.driver==="cortex-swd";
         if(t.request==="launch" && config.secondaryCores?.length)
           t.secondaryCores=await require("./native/secondary.cjs").prepare(t,config.secondaryCores);

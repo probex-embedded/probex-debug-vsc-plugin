@@ -102,7 +102,7 @@
              old.journal.original[&base].clone()
          } else {
 -            in_view(arm, g.part, |arm| arm.read_flash_sector(base, sector_at(g.part, address) as usize))?
-+            in_view(arm,g.part,|arm|cortex_patch::read_sector(arm,g.part,&identity_for(g.part,checks)?,base))?
++            in_view(arm,g.part,|arm|cortex_patch::read_sector(arm,g.part,&identity_for(g.part,checks)?,base,None))?
          };
          let journal = Journal {
              identity: identity_for(g.part, checks)?,
@@ -416,11 +416,11 @@
              if generic(self.identity[0]).is_some() || controller(self.identity[0]).is_some() {
 --- a/third_party/probex-backend/crates/probex-cortex/src/cortex_patch.rs
 +++ b/third_party/probex-backend/crates/probex-cortex/src/cortex_patch.rs
-@@ -210,10 +210,32 @@
+@@ -210,10 +210,33 @@
      target.configure(settings);
      Ok((target.loader().clone(), target.bank().clone()))
  }
-+pub fn read_sector(arm:&mut Arm<'_>, id:u32, identity:&[u32;5], base:u32)->Result<Vec<u8>,String>{
++pub fn read_sector(arm:&mut Arm<'_>, id:u32, identity:&[u32;5], base:u32, known:Option<&[u8]>)->Result<Vec<u8>,String>{
 +    let size=flash::sector_at(id,base);
 +    if let Some((i,j))=location(id) {
 +        let catalog=Catalog::bundled_shared();
@@ -433,7 +433,8 @@
 +            if settings.ap!=arm.active_ap() { return Err("Flash AP changed".into()); }
 +            let region=Range::new(base,size)?;
 +            let mut bytes=Vec::new();
-+            let image=Segment{region,bytes:vec![0;size as usize]};
++            let expected=known.map(|b|b.to_vec()).unwrap_or_else(||vec![target.loader().erased;size as usize]);
++            let image=Segment{region,bytes:expected};
 +            let before=[(base,image.bytes.clone())].into();
 +            arm.debug_patch_sectors(&target,&settings,&[image],&before,identity,false,Some(&mut bytes))?;
 +            return Ok(bytes);
@@ -450,12 +451,12 @@
          restore,
          preflight,
      } = request;
-@@ -283,8 +305,20 @@
+@@ -283,8 +306,20 @@
          {
              return Err("Unexpected FLM sector".into());
          }
 -        let data = arm.read_flash_sector(base, unit as usize)?;
-+        let data = read_sector(arm,id,&journal.identity,base)?;
++        let data = read_sector(arm,id,&journal.identity,base,Some(&journal.original[&base]))?;
          live.insert(base, data);
 +    }
 +    // Use the current sector for all unowned data. Only the patched halfwords
@@ -472,7 +473,7 @@
      }
      let plan = journal.plan(checks, &live, restore)?;
      let expected = if restore {
-@@ -311,6 +345,7 @@
+@@ -311,6 +346,7 @@
              &live,
              &journal.identity,
              preflight,
@@ -480,13 +481,13 @@
          )?;
          if preflight {
              return Ok(());
-@@ -328,8 +363,7 @@
+@@ -328,8 +364,7 @@
          {
              continue;
          }
 -        let unit = flash::sector_at(id, base);
 -        let data = arm.read_flash_sector(base, unit as usize)?;
-+        let data = read_sector(arm,id,&journal.identity,base)?;
++        let data = read_sector(arm,id,&journal.identity,base,Some(&journal.original[&base]))?;
          if data != *bytes {
              return Err("Debug FLM verification failed".into());
          }
@@ -575,20 +576,23 @@
                      if value != 0 {
                          let error = Err(format!("Debug FLM entry +{entry:#x} returned {value:#x}"));
                          if value == 2
-@@ -475,6 +481,12 @@
+@@ -475,6 +481,15 @@
                  // Use the download ABI's verify operation to establish
                  // memory-mapped read mode. Never read XIP in erase/program mode.
                  let mapped_read = |arm: &mut Self, s: Range| -> Result<Vec<u8>, String> {
 +                    if loader.flash_api.is_some() {
 +                        init(arm,3)?;
-+                        let bytes=arm.controller_pages(loader,layout,s,invoke)?;
++                        // A live breakpoint site is already known to contain code.
++                        let known = before.get(&s.start).map(Vec::as_slice)
++                            .filter(|bytes| bytes.iter().any(|&v| v != loader.erased));
++                        let bytes = arm.controller_pages(loader, layout, s, known, invoke)?;
 +                        finish(arm,3)?;
 +                        return Ok(bytes);
 +                    }
                      if !xip {
                          return arm.read_flash_sector(s.start, s.size as usize);
                      }
-@@ -489,10 +501,15 @@
+@@ -489,10 +504,15 @@
                      }
                      Ok(data)
                  };
@@ -605,7 +609,7 @@
                          init(work, 1)?;
                      }
                      if mapped_read(work, s)? != before[&s.start]
-@@ -500,7 +517,7 @@
+@@ -500,7 +520,7 @@
                      {
                          return Err("Sector or context changed before debug erase".into());
                      }
@@ -614,33 +618,107 @@
                          init(work, 1)?;
                      }
                      call(work, loader.erase_sector, [s.start, 0, 0], loader.erase_ms)?;
+@@ -538,31 +558,11 @@
+                         )?;
+                     }
+                     finish(work, 2)?;
+-                    if let Some(api) = loader.flash_api.filter(|_| generic && !xip) {
+-                        // A mapped cache line can still contain BKPT. Read
+-                        // programmed pages through the controller, and never
+-                        // fetch unprogrammed ECC words via the debug port.
++                    if loader.flash_api.is_some() {
+                         init(work, 3)?;
+-                        let mut blank_start = None;
+-                        let check_blank = |arm: &mut Self, start, end| {
+-                            let check = loader.blank_check.unwrap_or(api.verify_erase);
+-                            call(arm, check, [start, end - start, u32::from(loader.erased)], loader.erase_ms)
+-                        };
+-                        for (address, bytes) in page_chunks(loader, s, &part.bytes) {
+-                            if bytes.iter().all(|&b| b == loader.erased) {
+-                                blank_start.get_or_insert(address);
+-                                continue;
+-                            }
+-                            if let Some(start) = blank_start.take() {
+-                                check_blank(work, start, address)?;
+-                            }
+-                            call(work, api.read, [address, bytes.len() as u32, layout.buffer], loader.program_ms)?;
+-                            if work.read(layout.buffer, bytes.len())? != bytes {
+-                                return Err(format!("FLM controller readback mismatch at {address:#010x}"));
+-                            }
+-                        }
+-                        if let Some(start) = blank_start {
+-                            check_blank(work, start, s.end() as u32)?;
++                        let actual = work.controller_pages(loader, layout, s, Some(&part.bytes), invoke)?;
++                        if actual != part.bytes {
++                            return Err(format!("FLM controller readback mismatch at {:#010x}", s.start));
+                         }
+                         finish(work, 3)?;
+                     } else if mapped_read(work, s)? != part.bytes {
 --- a/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
 +++ b/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
-@@ -2527,6 +2527,48 @@
+@@ -2527,6 +2527,86 @@
      // Only called for whole, catalog-resolved FLM sectors in read mode.
      // Ordinary reads (including MMIO) keep their original transfer widths.
      #[cfg(feature = "bundled-catalog")]
 +    // Only SRAM is read via the debug port when the loader provides a controller API.
 +    // Caller owns the initialized FLM phase and the saved target context.
-+    fn controller_pages(&mut self, loader:&Loader, layout:&Layout, region:Range,
-+        mut invoke:impl FnMut(&mut Self,u32,[u32;3],u32)->Result<u32,String>
-+    )->Result<Vec<u8>,String>{
-+        let api=loader.flash_api.ok_or("Missing Flash controller API")?;
-+        let check=loader.blank_check.unwrap_or(api.verify_erase);
-+        let mut result=vec![loader.erased;region.size as usize];
-+        for (i,page) in result.chunks_mut(loader.page as usize).enumerate(){
-+            let addr=region.start+i as u32*loader.page;
-+            let len=page.len() as u32;
-+            if invoke(self,check,[addr,len,loader.erased.into()],loader.erase_ms)?==0 {continue;}
-+            let status=invoke(self,api.read,[addr,len,layout.buffer],loader.program_ms)?;
-+            if status!=0 {return Err(format!("Flash controller read failed at {addr:#010x}: {status:#x}"));}
-+            page.copy_from_slice(&self.read(layout.buffer,page.len())?);
++    fn controller_pages(
++        &mut self, loader: &Loader, layout: &Layout, region: Range,
++        expected: Option<&[u8]>,
++        mut invoke: impl FnMut(&mut Self, u32, [u32; 3], u32) -> Result<u32, String>,
++    ) -> Result<Vec<u8>, String> {
++        let api = loader.flash_api.ok_or("Missing Flash controller API")?;
++        let check = loader.blank_check.unwrap_or(api.verify_erase);
++        let mut result = vec![loader.erased; region.size as usize];
++        let mut offset = 0;
++        while offset < result.len() {
++            let start = region.start + offset as u32;
++            let sector = loader.sector(start)?;
++            if sector.start != start || !region.contains(sector) {
++                return Err("Controller access requires complete erase units".into());
++            }
++            let end = offset + sector.size as usize;
++            // A negative sector check says nothing about which pages are
++            // populated. Read mixed sectors through the IP, never via MEM-AP.
++            // Use only previously established contents or completed ProgramPage data.
++            if expected.is_none() && invoke(self, check, [start, sector.size,
++                loader.erased.into()], loader.erase_ms)? == 0 {
++                offset = end;
++                continue;
++            }
++            while offset < end {
++                let addr = region.start + offset as u32;
++                let next = end.min(offset + loader.page as usize);
++                if let Some(image) = expected {
++                    if image[offset..next].iter().all(|&v| v == loader.erased) {
++                        let first = offset;
++                        offset = next;
++                        while offset < end {
++                            let limit = end.min(offset + loader.page as usize);
++                            if image[offset..limit].iter().any(|&v| v != loader.erased) { break; }
++                            offset = limit;
++                        }
++                        if invoke(self, check, [addr, (offset-first) as u32,
++                            loader.erased.into()], loader.erase_ms)? != 0 {
++                            return Err(format!("Flash blank check failed at {addr:#010x}"));
++                        }
++                        continue;
++                    }
++                }
++                let len = next - offset;
++                let status = invoke(self, api.read, [addr, len as u32, layout.buffer], loader.program_ms)?;
++                if status != 0 {
++                    return Err(format!("Flash controller read failed at {addr:#010x}: {status:#x}"));
++                }
++                result[offset..next].copy_from_slice(&self.read(layout.buffer, len)?);
++                offset = next;
++            }
 +        }
 +        Ok(result)
 +    }
 +
 +    fn read_initialized(&mut self, loader:&Loader, layout:&Layout, region:Range)->Result<Vec<u8>,String>{
-+        self.controller_pages(loader,layout,region,|arm,entry,args,ms|arm.call(loader,layout,entry,args,ms))
++        self.controller_pages(loader,layout,region,None,|arm,entry,args,ms|arm.call(loader,layout,entry,args,ms))
 +    }
 +
 +    pub fn read_controller_flash(&mut self, loader:&Loader, settings:&Settings, start:u32, size:u32)->Result<Vec<u8>,String>{
@@ -665,7 +743,7 @@
      pub fn read_flash_sector(&mut self, address: u32, len: usize) -> Result<Vec<u8>, String> {
          self.require_dap()?;
          if let Some(base) = self.dfp_ports.apv2 {
-@@ -3418,7 +3460,7 @@
+@@ -3418,7 +3498,7 @@
                  }
                  let erase_only = overlapping.is_empty();
                  let mut blank = false;
@@ -674,7 +752,7 @@
                      if let Some(entry) = loader.blank_check {
                          let mut check = |arm: &mut Self| {
                              blank = arm.call(
-@@ -3439,6 +3481,13 @@
+@@ -3439,6 +3519,13 @@
                  }
                  let mut data = if erase_only || blank {
                      vec![loader.erased; sector.size as usize]
@@ -688,20 +766,22 @@
                  } else {
                      arm.read(sector.start, sector.size as usize).map_err(|e| {
                          format!(
-@@ -3594,7 +3643,11 @@
+@@ -3594,7 +3681,13 @@
              for (i, (sector, data)) in contents.iter().enumerate() {
                  arm.check_cancel()?;
                  report(Progress::Stage("Verify", i, contents.len()));
 -                if let Some(entry) = verify_entry {
 +                if loader.flash_api.is_some() {
-+                    if arm.read_initialized(loader,layout,*sector)?.as_slice()!=data.as_ref() {
++                    let actual=arm.controller_pages(loader,layout,*sector,Some(data.as_ref()),
++                        |arm,entry,args,ms|arm.call(loader,layout,entry,args,ms))?;
++                    if actual.as_slice()!=data.as_ref() {
 +                        return Err(format!("Controller verification failed at {:#010x}",sector.start));
 +                    }
 +                } else if let Some(entry) = verify_entry {
                      for (address, bytes) in page_chunks(loader, *sector, data) {
                          arm.check_cancel()?;
                          if cache_maintenance {
-@@ -3644,7 +3697,7 @@
+@@ -3644,7 +3737,7 @@
              }
              Ok(())
          };

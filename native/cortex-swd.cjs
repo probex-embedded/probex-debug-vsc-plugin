@@ -48,7 +48,7 @@ class CortexBoard extends TargetBoard {
     const download=target.request==="launch"?load.prepareDownload(target):undefined;
     const stage=download?.flash.length?load.staging():undefined;
     try {
-      const link=shared??new SwdLink(client??new ProbeClient(stage?.file??target.elfPath,undefined,download?.flash,target.request==="attach",undefined,"",[target.plan.dfp,...(target.secondaryCores??[]).map(p=>p.pack)]));
+      const link=shared??new SwdLink(client??new ProbeClient(stage?.file??target.elfPath,undefined,download?.flash,target.request==="attach",undefined,"",[target.plan.dfp,...(target.secondaryCores??[]).map(p=>p.pack)],target.elfPath));
       super(target,link.port(target));
       this.link=link;
     }catch(e){stage?.dispose();throw e}
@@ -436,6 +436,7 @@ class CortexBoard extends TargetBoard {
         group.push(fresh[i++]);
       if(group.length>1){
         try{
+          this.runtimePoints=true;
           const {installed}=await this.client.call("breakpoints",{action:"set_bp",kind:"auto",
             device:t.plan.chip,ap:this.ap,address:hex(group[0]),group});
           if(!group.every(pc=>installed?.includes(pc)))throw Error(pxText("Flash 断点操作未完成"));
@@ -460,6 +461,7 @@ class CortexBoard extends TargetBoard {
     if(!this.target.byAddress.has(address))throw pxText.error("无效断点地址");
     if(enable?this.canFlashPoint(address,persistent):this.autoPoints.has(address)){
       try{
+        if(enable)this.runtimePoints=true;
         await this.flashPoint(address,enable,persistent);
         return;
       }catch(error){
@@ -705,17 +707,38 @@ class CortexBoard extends TargetBoard {
     return windows;
   }
   stoppedWindows(ranges){return this.captureWindows(ranges)}
+  async releasePoints(){
+    const errors=[];
+    // The engine owns the actual tokens, including partial group installs and
+    // hardware/software exchanges. End ownership without scheduling new edits.
+    if(this.runtimePoints || this.autoPoints.size){
+      try{
+        const r=await this.client.call("breakpoints",{action:"release_owned",ap:this.ap});
+        if(!r.released || r.ap!==this.ap)throw pxText.error("Flash 断点操作未完成");
+        for(const pc of this.autoPoints)this.points.delete(pc);
+        this.autoPoints.clear();
+        this.runtimePoints=false;
+      }catch(e){errors.push(e)}
+    }
+    for(const pt of this.watches.values()){
+      try{await this.watch(pt.point,false)}catch(e){errors.push(e)}
+    }
+    for(const addr of this.points){
+      if(this.autoPoints.has(addr))continue;
+      try{await this.point(addr,false)}catch(e){errors.push(e)}
+    }
+    if(errors.length)throw new AggregateError(errors,errors.map(e=>e.message).join(" · "));
+  }
   async release(){
     if(this.client.closed){this.stage?.dispose();return this.client.release()}
     const launching=this.download && this.originalState;
     this.releasing=true;
     try{
       // A successful flash-only launch leaves a running application alone.
-      // RAM restoration and rollback still need a halted core.
       if(launching && (await this.control("status")).state==="running" &&
-        (this.autoPoints.size || this.resetOnExit || this.originalState==="halted"))await this.control("halt");
-      for(const pt of this.watches.values())await this.watch(pt,false);
-      for(const addr of this.points)await this.point(addr,false);
+        (this.runtimePoints || this.autoPoints.size || this.resetOnExit || this.originalState==="halted"))await this.control("halt");
+      await this.releasePoints();
+      await this.target.flashRecovery?.released();
       if(this.faultBits)await this.catchFaults(false);
       if(launching)await load.restore(this);
       else if(this.pausedByUs)await this.control("resume");

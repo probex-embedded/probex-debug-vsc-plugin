@@ -167,7 +167,7 @@
     const actionIcon = result.analysisOnly?"FileSearch":offline||custom?"FileCode":
       state.request==="attach"?"Cable":live?"Download":"Play";
     const write = [result.plan?.resetStage && pxText("复位后启动"),flash && pxText("Flash 写入后保留"),
-      result.plan?.ranges.some(r=>r.type==="ram") && pxText("结束调试时恢复下载覆盖的 RAM")].filter(Boolean).join(" · ");
+      result.plan?.ranges.some(r=>r.type==="ram") && pxText("结束调试时复位目标")].filter(Boolean).join(" · ");
     const hint = result.analysisOnly?pxText("离线分析 · 不连接探针，查看源码、汇编和内存映射"):live?(state.request==="attach"?pxText("不下载、不暂停、不复位 · 按需读取"):result.plan?write:pxText("选择目标和 ELF 后查看下载范围")):
       offline?pxText("仅打开源码和汇编"):custom?pxText("本地镜像 · 只读调试预览"):state.request==="attach"?pxText("恢复上次停点"):pxText("电机示例 · 从停点 #41 开始");
     const active = document.activeElement;

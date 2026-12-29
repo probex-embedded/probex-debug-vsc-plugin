@@ -319,6 +319,8 @@ class HardwareAdapter {
         return true;
       });
     }
+    if(b.target?.flashRecovery)
+      await b.target.flashRecovery.arm([...desired].filter(pc=>b.canFlashPoint(pc,true)));
     const remove=[];
     for(const pc of b.points)if(!desired.has(pc)){
       if(b.flashPoints?.has(pc) && b.installPoints)remove.push(pc);
@@ -1309,7 +1311,7 @@ class HardwareAdapter {
       }else if(this.target.download){
         const {ranges}=this.target.plan,halted=this.board.originalState==="halted";
         const results=[];
-        if(ranges.some(r=>r.type==="ram"))results.push(pxText("已恢复 RAM 下载区域，复位{0}",halted?pxText("后保持暂停"):pxText("运行板上程序")));
+        if(ranges.some(r=>r.type==="ram"))results.push(pxText("复位{0}",halted?pxText("后保持暂停"):pxText("运行板上程序")));
         if(ranges.some(r=>r.type==="flash"))results.push(results.length?pxText("Flash 内容已保留"):pxText("Flash 程序{0}",halted?pxText("保持暂停"):pxText("继续运行")));
         this.record("ProbeX",results.join(" · "));
       }
