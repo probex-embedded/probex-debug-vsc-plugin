@@ -1,0 +1,63 @@
+--- a/debug_image.rs
++++ b/debug_image.rs
+@@ -1465,6 +1465,7 @@
+         let mut frames = vec![];
+         let mut addr = pc & !1;
+         let mut ret = None;
++        let mut parent_regs = [None; 32];
+         let vector_base = trap.map(|t| t.0);
+         while frames.len() < 64 {
+             let Some(top) = regs[sp] else { break };
+@@ -1503,6 +1504,7 @@
+             });
+             let mut caller = regs;
+             let mut frame_base = None;
++            let mut restored = [None; 32];
+             if let Some((_, rule)) = self
+                 .cfi
+                 .range(..=addr)
+@@ -1528,6 +1530,16 @@
+                         Restore::Unavailable => None,
+                     }
+                 }
++                if self.arm {
++                    // Only propagate AAPCS nonvolatile registers across an ordinary
++                    // call. r9 is platform-defined and needs an explicit save rule.
++                    for i in 4..=11 {
++                        let saved = rule.saved.iter().any(|&(reg, _)| reg == i);
++                        if saved || (i != 9 && (frames.len() == 1 || parent_regs[i].is_some())) {
++                            restored[i] = caller[i];
++                        }
++                    }
++                }
+                 caller[sp] = Some(cfa);
+                 frame_base = Some(cfa);
+             } else if self.arm {
+@@ -1535,15 +1547,10 @@
+                     caller = saved;
+                 }
+             }
+-            // RV32 outer registers were filtered at the previous unwind.
+-            // ARM compact frames still expose only stack evidence.
+-            let mut known = [None; 32];
+-            known[sp] = Some(top);
+-            let evidence = if !self.arm || frames.len() == 1 {
+-                &regs
+-            } else {
+-                &known
+-            };
++            // A caller's DW_AT_frame_base may name a restored register (e.g.
++            // r7). Never resolve it using the innermost argument registers.
++            parent_regs[sp] = Some(top);
++            let evidence = if self.arm && frames.len() > 1 { &parent_regs } else { &regs };
+             if let Some(frame) = frames.last_mut() {
+                 frame.cfa = frame_base;
+                 (frame.locals, frame.unavailable_locals, frame.objects) = self.frame_locals(
+@@ -1619,6 +1626,7 @@
+                 } else {
+                     raw >= 0xffff_ffe0
+                 };
++            parent_regs = if is_exception { [None; 32] } else { restored };
+             if is_exception {
+                 let Some(frame) = caller[sp] else { break };
+                 let Some((extended_fp, additional)) = arm_exception_kind(raw, arm_context) else {

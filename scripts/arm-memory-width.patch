@@ -1,0 +1,90 @@
+--- a/crates/probex-mcp/src/tools/arm_dap.rs
++++ b/crates/probex-mcp/src/tools/arm_dap.rs
+@@ -788,7 +788,9 @@
+     Ok(stop.core)
+ }
+ 
+-fn write_ops(base: u64, address: u32, bytes: &[u8]) -> impl Iterator<Item = ArmDapBatchOp> + '_ {
++fn write_ops(ap: u8, base: Option<u64>, address: u32, bytes: &[u8])
++    -> impl Iterator<Item = ArmDapBatchOp> + '_
++{
+     let mut offset = 0;
+     std::iter::from_fn(move || {
+         if offset == bytes.len() {
+@@ -805,13 +807,16 @@
+         let mut value = [0; 8];
+         value[..n].copy_from_slice(&bytes[offset..offset + n]);
+         offset += n;
+-        Some(ArmDapBatchOp::ExtendedMemAp {
+-            architecture: 6,
+-            ap: base,
+-            address: at,
+-            read: false,
+-            width: (8 * n) as u8,
+-            value: u64::from_le_bytes(value),
++        let width = (8 * n) as u8;
++        let value = u64::from_le_bytes(value);
++        Some(match base {
++            Some(base) => ArmDapBatchOp::ExtendedMemAp {
++                architecture: 6, ap: base, address: at, read: false, width, value,
++            },
++            None => ArmDapBatchOp::MemAp {
++                ap, address: at as u32, read: false, width, value: value as u32,
++                ignore_fault: false,
++            },
+         })
+     })
+ }
+@@ -824,18 +829,18 @@
+     address: u32,
+     bytes: Vec<u8>,
+ ) -> Result<(), ToolError> {
+-    let Some(base) = port(ctx, sid, ap)? else {
+-        return ctx
+-            .client
+-            .arm_mem_write(sid, hz, ap, address, bytes)
++    if bytes.is_empty() || u64::from(address) + bytes.len() as u64 > 1 << 32 {
++        return Err(ToolError::invalid_params("Invalid MEM-AP write range"));
++    }
++    let base = port(ctx, sid, ap)?;
++    // Keep the streaming word path for aligned downloads on ADIv5.
++    if base.is_none() && address % 4 == 0 && bytes.len() % 4 == 0 {
++        return ctx.client.arm_mem_write(sid, hz, ap, address, bytes)
+             .map_err(ToolError::from_client);
+-    };
+-    if bytes.is_empty() || u64::from(address) + bytes.len() as u64 > 1 << 32 {
+-        return Err(ToolError::invalid_params("Invalid APv2 write range"));
+     }
+     // Exact widths avoid read/modify/write of adjacent peripheral registers.
+     // Never retry a batch with an uncertain result.
+-    let mut ops = write_ops(base, address, &bytes).peekable();
++    let mut ops = write_ops(ap, base, address, &bytes).peekable();
+     let mut prior = 0;
+     while ops.peek().is_some() {
+         let group: Vec<_> = ops.by_ref().take(256).collect();
+@@ -848,14 +853,14 @@
+                 .iter()
+                 .all(|op| op.status == FirmwareStatus::Ok);
+         finish_batch(
+-            json!({"apv2_base":base,"prior_operations":prior}),
++            json!({"ap":ap,"apv2_base":base,"prior_operations":prior}),
+             batch,
+             true,
+         )?;
+         if !complete {
+             return Err(ToolError::runtime(
+                 "partial_failure",
+-                "Incomplete APv2 write",
++                "Incomplete MEM-AP write",
+                 None,
+             ));
+         }
+@@ -870,7 +875,7 @@
+         for len in 1..=1031 {
+             let data: Vec<_> = (0..len).map(|i| i as u8).collect();
+             let mut actual = Vec::new();
+-            for op in write_ops(0x4000, start, &data) {
++            for op in write_ops(0, Some(0x4000), start, &data) {
+                 let ArmDapBatchOp::ExtendedMemAp {
+                     architecture: 6,
+                     ap: 0x4000,

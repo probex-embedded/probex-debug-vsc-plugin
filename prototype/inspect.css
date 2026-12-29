@@ -1,0 +1,125 @@
+.pxi {
+  height:100%; width:100%; min-height:0; min-width:0; display:flex; flex-direction:column;
+  color:var(--text); background:#181b21; container:inspect / inline-size;
+  font-size:12px; line-height:1.4; user-select:text; overflow:hidden;
+}
+.pxi :where(button,input,select) { font:inherit; color:inherit; min-width:0 }
+.pxi button { cursor:pointer; border:0; background:none; padding:0; white-space:nowrap }
+.pxi svg { display:inline-block; flex-shrink:0 }
+.pxi button:focus-visible,.pxi select:focus-visible { outline:1px solid var(--blue); outline-offset:-1px }
+.pxi input { border:0; background:none; outline:none; width:100%; padding:0 }
+.pxi input::placeholder { color:var(--muted) }
+.pxi-bar {
+  display:flex; align-items:center; flex:none; gap:8px; padding:6px 12px; border-bottom:1px solid var(--border);
+  white-space:nowrap; color:var(--muted)
+}
+.pxi-bar button,.pxi-attach {
+  display:inline-flex; align-items:center; justify-content:center; gap:5px;
+  flex:none; height:24px; padding:0 7px; border-radius:4px; font-weight:500
+}
+.pxi-bar button:hover,.pxi .pxi-attach:hover { background:#ffffff0d; color:var(--text) }
+.pxi-bar button[aria-pressed="true"] { background:#457fce28; color:var(--blue) }
+.pxi-segments { display:flex; gap:1px; border-radius:5px; border:1px solid var(--border); overflow:hidden; flex:none }
+.pxi-segments button { height:23px; border-radius:0; padding:0 9px }
+.pxi-search,.pxi-goto {
+  display:flex; align-items:center; gap:6px; padding:0 7px; margin:0;
+  min-width:0; height:25px; flex:auto; background:#ffffff05; border-radius:4px; border:1px solid var(--border)
+}
+.pxi-goto { font-family:var(--mono); padding-right:1px }
+.pxi-bar input,.pxi-bar select { color:var(--text) }
+.pxi :is(.pxi-search,.pxi-goto):focus-within,.pxi-send input:focus { border-color:var(--blue) }
+.pxi-scroll { min-height:0; flex:1; overflow:auto; overscroll-behavior:contain }
+.pxi-sticky { position:sticky; top:0; z-index:1; background:#1c2028; color:var(--muted); border-bottom:1px solid var(--border) }
+.pxi-empty { color:var(--muted); padding:20px; text-align:center; margin:auto }
+.pxi .pxi-attach { color:var(--purple); font:inherit; margin-left:auto }
+.pxi-record { display:flex; align-items:center; padding-right:7px }
+.pxi-record:not(.pxi-sticky):hover,.pxi-record:focus-within { background:#ffffff08 }
+.pxi-record .pxi-attach { opacity:0; padding:0 4px; min-width:24px }
+.pxi-record .pxi-attach span { display:none }
+.pxi-record:is(:hover,:focus-within) .pxi-attach,.pxi-record:first-of-type .pxi-attach,
+.pxi-sticky + .pxi-record .pxi-attach,.pxi-record.pxi-warn .pxi-attach { opacity:1 }
+@media (hover:none) { .pxi-record .pxi-attach { opacity:1 } }
+
+/* Register names and values share a column grid even when individual fields expand. */
+.pxi-regs { --values:1; min-width:330px }
+.pxi-regs.pxi-compare { --values:2; min-width:425px }
+.pxi .pxi-grid {
+  flex:1; min-width:0; display:grid; align-items:center; text-align:left; height:27px; padding-left:12px;
+  grid-template-columns:minmax(116px,1.1fr) repeat(var(--values), minmax(94px,1fr)) minmax(75px,1.7fr);
+  color:var(--muted); column-gap:4px
+}
+.pxi-sticky .pxi-grid { height:24px; margin-right:24px; font-size:11px }
+.pxi-grid > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.pxi-grid > span:first-child { display:flex; gap:5px; align-items:center }
+.pxi-grid svg { color:var(--muted) }
+.pxi button.pxi-grid > :not(:last-child) { font-family:var(--mono) }
+.pxi button.pxi-grid > span:first-child { color:var(--text) }
+.pxi-grid b { font-weight:500; color:var(--cyan) }
+.pxi .pxi-delta { color:var(--amber) }
+.pxi-bits { padding:5px 10px 6px 30px; border-left:2px solid var(--blue); background:#11151c; color:var(--text); font:12px/1.7 var(--mono) }
+.pxi-bits span { color:var(--muted); margin-right:15px }
+.pxi-bits strong { display:block; color:var(--cyan); font-weight:400 }
+
+/* Each row represents 16 bytes in all three word sizes. */
+.pxi-hex { font:12px var(--mono); color:var(--text); font-variant-numeric:tabular-nums }
+.pxi-w4 { --cols:4; min-width:565px }
+.pxi-w8 { --cols:8; min-width:589px }
+.pxi-w16 { --cols:16; min-width:641px }
+.pxi-hex-row {
+  display:grid; grid-template-columns:96px repeat(var(--cols),1fr) 140px; height:25px;
+  align-items:center; text-align:center; padding:0 9px 0 12px
+}
+.pxi-hex-row:not(.pxi-sticky):hover { background:#ffffff08 }
+.pxi-hex-row span:first-child { color:var(--muted); text-align:left }
+.pxi-hex-row span:last-child { border-left:1px solid var(--border); text-align:left; padding-left:10px; margin-left:6px; color:var(--muted) }
+.pxi-hex-row button { height:22px; border-radius:3px; font-family:inherit }
+.pxi-hex-row button.pxi-delta { background:#ffa3560b }
+.pxi-hex-row button:hover { background:#ffffff10 }
+.pxi-hex-row button[aria-pressed="true"] { background:#3b79c43b; outline:1px solid var(--blue); outline-offset:-1px; color:#e8f3ff }
+.pxi-details,.pxi-send { border-top:1px solid var(--border); border-bottom:none; padding-block:5px }
+.pxi-details > span,.pxi-details > strong { font:12px var(--mono); overflow:hidden; text-overflow:ellipsis }
+.pxi-details > strong { color:var(--cyan); margin-left:6px }
+
+/* RTT displays the local buffer, with the composer pinned below the scroll area. */
+.pxi-logs { padding-block:4px }
+.pxi-log { gap:8px; min-height:25px; padding-left:12px; line-height:1.55 }
+.pxi-log :is(time,strong,span) { font-family:var(--mono) }
+.pxi-log time,.pxi-log strong { flex:none; color:var(--muted); font-weight:400 }
+.pxi-log .pxi-ch0,.pxi-log .pxi-ch1 { color:var(--cyan); flex:none; width:28px }
+.pxi-log .pxi-ch1 { color:var(--purple) }
+.pxi-log.pxi-warn,.pxi-log.pxi-warn strong { color:var(--amber) }
+.pxi-message { white-space:pre-wrap; overflow-wrap:anywhere }
+.pxi-send :is(input,select) { height:26px; border-radius:4px; border:1px solid var(--border); background:#1e2229; padding:1px 7px }
+.pxi-send select { cursor:pointer; flex:none }
+.pxi-send button { color:var(--blue) }
+
+@container inspect (max-width:640px) {
+  .pxi-hex-row { grid-template-columns:90px repeat(var(--cols),1fr) }
+  .pxi-hex-row span:last-child { display:none }
+  .pxi-w4 { min-width:399px }
+  .pxi-w8 { min-width:437px }
+  .pxi-w16 { min-width:488px }
+}
+@container inspect (max-width:515px) {
+  .pxi-hex { min-width:0; font-size:clamp(10px,3.08cqi,12px) }
+  .pxi-hex-row { grid-template-columns:11ch repeat(var(--cols),1fr); padding-inline:5px }
+  .pxi-w16 .pxi-sticky { font-size:0.75em }
+  .pxi-bar { gap:4px; padding-inline:7px }
+  .pxi-segments button { padding-inline:6px }
+  .pxi-bar button span { display:none }
+  .pxi-bar > button { padding-inline:5px }
+  .pxi-log { padding-left:7px; gap:4px }
+  .pxi-log time { font-size:10px }
+  .pxi-details > span { display:none }
+}
+@container inspect (max-width:436px) {
+  .pxi-search { gap:3px; padding-inline:4px }
+  .pxi-search svg,.pxi-goto > svg,.pxi-bar button[data-pxi="home"] { display:none }
+  .pxi-send select { max-width:110px }
+  .pxi-regs,.pxi-regs.pxi-compare { min-width:326px }
+  .pxi .pxi-grid { grid-template-columns:minmax(106px,1fr) repeat(var(--values),minmax(84px,1fr)); padding-left:6px }
+  .pxi-grid span:last-child { display:none }
+  .pxi-bits { padding-left:10px }
+  .pxi-goto { padding-left:5px }
+  .pxi-goto button { padding-inline:3px }
+}

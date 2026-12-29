@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>ProbeX Debug · motor-control · 交互原型</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="inspect.css">
+  <link rel="stylesheet" href="connection.css">
+  <link rel="stylesheet" href="workspace.css">
+  <script defer src="messages.en.js"></script>
+  <script defer src="i18n.js"></script>
+  <script defer src="icons.js"></script>
+  <script defer src="session.js"></script>
+  <script defer src="decoder.js"></script>
+  <script defer src="elf.js"></script>
+  <script defer src="fixtures.js"></script>
+  <script defer src="targets.js"></script>
+  <script defer src="connection.js"></script>
+  <script defer src="navigator.js"></script>
+  <script defer src="code.js"></script>
+  <script defer src="scope.js"></script>
+  <script defer src="demo-peripherals.js"></script>
+  <script defer src="inspect.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div id="workbench">
+    <header id="titlebar"></header>
+    <nav id="rail" aria-label="活动栏"></nav>
+    <aside id="sidebar"></aside>
+    <main>
+      <section id="editor" aria-label="源码"></section>
+      <div id="sash" aria-hidden="true"></div>
+      <section id="panel" aria-label="调试面板"></section>
+    </main>
+    <aside id="copilot" aria-label="AI 协作"></aside>
+    <footer id="statusbar"></footer>
+  </div>
+  <section id="setup" aria-label="ProbeX 调试配置"></section>
+  <input hidden type="file" id="elf-picker" accept=".elf,.axf,.out">
+  <input hidden type="file" id="source-picker" multiple>
+  <dialog id="dialog"></dialog>
+  <div id="toast" role="status"></div>
+</body>
+</html>

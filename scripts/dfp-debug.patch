@@ -1,0 +1,308 @@
+--- a/crates/probex-mcp/src/tools/probe_session.rs
++++ b/crates/probex-mcp/src/tools/probe_session.rs
+@@ -86,6 +86,8 @@
+                     "power_up": { "type": "boolean", "default": true },
+                     "board": { "type": "string", "description": "Board profile from probex://boards or a Cortex-M device descriptor for SWD APv2 (ap selects the logical debug port)" },
+                     "dfp":{"type":"string","description":"Optional CMSIS pack file for arm_swd. Requires board naming a DFP device. Pins its APv2 route for this session."},
++                    "dfp_launch":{"type":"boolean","description":"Run the selected SWD profile during launch"},
++                    "vendor":{"type":"string","description":"Device vendor from the bundled catalog"},
+                     "processor":{"type":"string","description":"Processor Pname within the selected DFP"},
+                     "defer_discovery": { "type": "boolean", "default": false }
+                 }
+@@ -100,12 +102,15 @@
+                 "properties": {
+                     "action": {
+                         "type": "string",
+-                        "enum": ["list_open", "status", "capabilities", "reset_session", "select_hart", "complete_attach", "target_description", "probe_frames", "set_active", "set_toolset", "close", "release"],
++                        "enum": ["list_open", "status", "capabilities", "reset_session", "select_hart", "complete_attach", "dfp_after_halt", "dfp_reset", "start_secondary", "target_description", "probe_frames", "set_active", "set_toolset", "close", "release"],
+                         "default": "status"
+                     },
+                     "session_id": { "type": "integer" },
+                     "toolset": { "type": "string", "enum": ["debug", "core", "full"], "description": "Active toolset for set_toolset" },
+                     "ap": { "type": "integer" },
++                    "dfp": {"type":"string"},
++                    "processor": {"type":"string"},
++                    "vector": {"type":"integer"},
+                     "aps": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "type": "integer" } },
+                     "hart": { "type": "integer" },
+                     "force": { "type": "boolean", "default": false }
+--- a/crates/probex-mcp/src/tools/probe_session/session.rs
++++ b/crates/probex-mcp/src/tools/probe_session/session.rs
+@@ -171,7 +171,8 @@
+         }
+         "arm_swd" => {
+             let selected = parse::opt_u8(args, "ap")?;
+-            let (ap, arm_pack_route) = if args.get("dfp").is_some() {
++            let scripted = parse::opt_bool(args, "dfp_launch", false);
++            let (ap, arm_pack_route) = if !scripted && args.get("dfp").is_some() {
+                 let name = parse::req_str(args, "board")?;
+                 let pack = crate::tools::paths::validate_artifact(
+                     ctx,
+@@ -210,10 +211,21 @@
+                 (selected.unwrap_or(0), None)
+             };
+             let power_up = parse::opt_bool(args, "power_up", true);
+-            let opened = ctx
+-                .client
+-                .attach_arm_swd(&probe, clock_hz, power_up)
+-                .map_err(ToolError::from_client)?;
++            let opened = if scripted {
++                let pack = parse::opt_str(args, "dfp").map(|file|
++                    crate::tools::paths::validate_artifact(ctx, file, 512 * 1024 * 1024, "DFP pack")
++                ).transpose()?;
++                let profile = probex_cortex::profile::Profile::load_target(
++                    parse::req_str(args, "board")?, parse::opt_str(args, "vendor"), None,
++                    parse::opt_str(args, "processor"), Some(ap), pack.as_deref()
++                ).map_err(ToolError::invalid_params)?;
++                let settings = profile.settings(probe.clone(), clock_hz,
++                    probex_cortex::programmer::ArmLink::Swd, Some(ap), None)
++                    .map_err(ToolError::invalid_params)?;
++                ctx.client.attach_arm_dfp(&probe, settings)
++            } else {
++                ctx.client.attach_arm_swd(&probe, clock_hz, power_up)
++            }.map_err(ToolError::from_client)?;
+             let entry = ManagedSession {
+                 wch: None,
+                 id: opened.session,
+@@ -392,6 +404,27 @@
+     let sid = session_id_arg(ctx, args)?;
+     let session_id = SessionId(sid);
+     match action {
++        "start_secondary" => {
++            let pack = crate::tools::paths::validate_artifact(ctx, parse::req_str(args, "dfp")?,
++                512 * 1024 * 1024, "DFP pack")?;
++            let owner = ctx.session_mut(sid)?;
++            let device = owner.board.as_deref().ok_or_else(|| ToolError::invalid_params("Missing device"))?;
++            let plan = probex_cortex::SecondaryStart::load(&pack, device, parse::req_str(args, "processor")?)
++                .map_err(ToolError::invalid_params)?;
++            if owner.arch != TargetArch::ArmSwd || owner.arm_ap != plan.controller_ap()
++                || parse::opt_u8(args, "ap")? != Some(plan.peer_ap()) {
++                return Err(ToolError::invalid_params("DFP controller or processor mismatch"));
++            }
++            let vector = parse::opt_u32(args, "vector")?.ok_or_else(|| ToolError::invalid_params("Missing vector"))?;
++            let hz = owner.clock_hz;
++            ctx.client.start_secondary(session_id, hz, plan, vector).map_err(ToolError::from_client)?;
++            Ok(json!({"started":true}))
++        }
++        "dfp_after_halt" | "dfp_reset" => {
++            let phase = if action == "dfp_reset" { "ResetTarget" } else { "AfterHalt" };
++            let ran = ctx.client.dfp_hook(session_id, phase).map_err(ToolError::from_client)?;
++            Ok(json!({"executed":ran != 0}))
++        }
+         "set_active" => {
+             ctx.active_session = Some(sid);
+             Ok(json!({ "active_session_id": sid }))
+--- a/crates/probex-runtime/src/engine/handlers.rs
++++ b/crates/probex-runtime/src/engine/handlers.rs
+@@ -486,6 +486,12 @@
+         #[cfg(feature = "cortex-points")]
+         self.restore_flash_point()
+             .map_err(|reason| SessionError::FlashFailed { reason })?;
++        #[cfg(feature = "cortex-points")]
++        if let Some(mut hooks) = self.dfp_hooks.take() {
++            let result = hooks.run(&mut self.core_session, "disconnect");
++            let release = self.release_on_detach();
++            return result.map_err(|reason| SessionError::AttachFailed { reason }).and(release);
++        }
+         if self.mode != super::SessionMode::Riscv {
+             return self.release_on_detach();
+         }
+--- a/crates/probex-runtime/src/engine/mod.rs
++++ b/crates/probex-runtime/src/engine/mod.rs
+@@ -314,6 +314,19 @@
+     },
+ 
+     #[cfg(feature = "cortex-points")]
++    StartSecondary {
++        hz: u32,
++        plan: Box<probex_cortex::SecondaryStart>,
++        vector: u32,
++        respond_to: std::sync::mpsc::SyncSender<Result<(), SessionError>>,
++    },
++    #[cfg(feature = "cortex-points")]
++    DfpHook {
++        settings: Option<Box<probex_cortex::programmer::Settings>>,
++        phase: &'static str,
++        respond_to: std::sync::mpsc::SyncSender<Result<u32, SessionError>>,
++    },
++    #[cfg(feature = "cortex-points")]
+     CortexPoint {
+         op: crate::FlashPointOp,
+         respond_to: std::sync::mpsc::SyncSender<Result<Vec<u32>, SessionError>>,
+@@ -994,6 +1007,8 @@
+ /// Session engine - runs on dedicated OS thread
+ pub struct SessionEngine {
+     #[cfg(feature = "cortex-points")]
++    dfp_hooks: Option<probex_cortex::programmer::DebugHooks>,
++    #[cfg(feature = "cortex-points")]
+     flash_point: Option<Box<dyn cortex_point::FlashPoint>>,
+     session_id: SessionId,
+     #[allow(dead_code)]
+@@ -1145,6 +1160,8 @@
+         let harts = if harts.is_empty() { vec![hart] } else { harts };
+         let mut engine = SessionEngine {
+             #[cfg(feature = "cortex-points")]
++            dfp_hooks: None,
++            #[cfg(feature = "cortex-points")]
+             flash_point: None,
+             session_id,
+             client_id: client_id.clone(),
+@@ -1566,6 +1583,23 @@
+                     let _ = respond_to.send(result);
+                 }
+                 #[cfg(feature = "cortex-points")]
++                EngineCommand::StartSecondary { hz, plan, vector, respond_to } => {
++                    let result = probex_cortex::programmer::start_peer_on_swd(
++                        &mut self.core_session, hz, &plan, vector);
++                    let _ = respond_to.send(result.map_err(|reason| SessionError::AttachFailed { reason }));
++                }
++                #[cfg(feature = "cortex-points")]
++                EngineCommand::DfpHook { settings, phase, respond_to } => {
++                    if let Some(settings) = settings {
++                        let hz = settings.clock_hz;
++                        self.dfp_hooks = Some(probex_cortex::programmer::DebugHooks::new(*settings, hz));
++                    }
++                    let result = self.dfp_hooks.as_mut().ok_or_else(|| "No DFP session".to_owned())
++                        .and_then(|hooks| hooks.run(&mut self.core_session, phase));
++                    if phase == "connect" && result.is_err() { self.dfp_hooks = None; }
++                    let _ = respond_to.send(result.map_err(|reason| SessionError::AttachFailed { reason }));
++                }
++                #[cfg(feature = "cortex-points")]
+                 EngineCommand::CortexPoint { op, respond_to } => {
+                     let result = self
+                         .cortex_point(op)
+--- a/crates/probex-runtime/src/engine/scripted.rs
++++ b/crates/probex-runtime/src/engine/scripted.rs
+@@ -200,7 +200,9 @@
+     let engine = SessionEngine {
+         watch_firmware: None,
+         #[cfg(feature = "cortex-points")]
+-        flash_point: None,
++        dfp_hooks: None,
++            #[cfg(feature = "cortex-points")]
++            flash_point: None,
+         session_id: SessionId(1),
+         client_id: "scripted".to_string(),
+         mode: super::SessionMode::Riscv,
+--- a/crates/probex-runtime/src/runtime_ext.rs
++++ b/crates/probex-runtime/src/runtime_ext.rs
+@@ -1621,6 +1621,44 @@
+         })
+     }
+ 
++    #[cfg(feature = "cortex-points")]
++    pub fn start_secondary(&self, session: SessionId, hz: u32, plan: probex_cortex::SecondaryStart,
++        vector: u32) -> Result<(), ClientError> {
++        self.call_session(session, "start_secondary", |respond_to| EngineCommand::StartSecondary {
++            hz, plan: Box::new(plan), vector, respond_to
++        })
++    }
++
++    #[cfg(feature = "cortex-points")]
++    pub fn dfp_hook(&self, session: SessionId, phase: &'static str) -> Result<u32, ClientError> {
++        self.call_session(session, "dfp_hook", |respond_to| EngineCommand::DfpHook {
++            settings: None, phase, respond_to
++        })
++    }
++
++    #[cfg(feature = "cortex-points")]
++    pub fn attach_arm_dfp(&self, probe: &str, mut settings: probex_cortex::programmer::Settings)
++        -> Result<ArmSwdOpened, ClientError> {
++        let rt = map_live(self, "attach_arm_dfp")?;
++        let (resolved, usb) = map_err(rt.probe_for(probe))?;
++        let mut core = probex_core::Session::new(Box::new(usb));
++        map_err(core.init().map_err(SessionError::from))?;
++        let support = map_err(core.enumerate_jtag().map_err(SessionError::from))?;
++        let caps = support.arm_swd.ok_or_else(|| ClientError::Daemon(DaemonError::from(
++            SessionError::AttachFailed { reason: "probe does not advertise ARM SWD".into() })))?;
++        let clock_hz = pick_arm_clock(&caps.frequencies_hz, settings.clock_hz, 4_000_000);
++        settings.clock_hz = clock_hz;
++        let session = rt.spawn_session(SessionMode::ArmSwd, TransportType::Jtag4Wire,
++            clock_hz, core, Some(describe_probe(resolved.description())));
++        let result = self.call_session(session, "dfp_connect", |respond_to| EngineCommand::DfpHook {
++            settings: Some(Box::new(settings)), phase: "connect", respond_to
++        });
++        match result {
++            Ok(dpidr) => Ok(ArmSwdOpened { session, clock_hz, ack: 1, dpidr, power_up: None }),
++            Err(e) => { let _ = self.clone().detach(session, true); Err(e) }
++        }
++    }
++
+     pub fn attach_arm_swd(
+         &self,
+         probe: &str,
+--- a/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
+@@ -6424,3 +6424,72 @@
+         }
+     }
+ }
++
++// The runtime lends its only wire to each lifecycle call. Keep the DFP
++// interpreter state and saved AP view with that session between calls.
++pub struct DebugHooks {
++    clock: u32,
++    ap: u8,
++    script: Option<Script>,
++    globals: Option<BTreeMap<String, i64>>,
++    files: DfpFiles,
++    ports: DebugPorts,
++    saved: Option<SavedView>,
++    applied: Option<(ApPort, SecurityView)>,
++    uncertain: bool,
++}
++impl DebugHooks {
++    pub fn new(settings: Settings, clock: u32) -> Self {
++        let mut files = DfpFiles::default();
++        files.inputs = settings.dfp_inputs;
++        Self { clock, ap: settings.ap, script: settings.script, globals: None,
++            files, ports: DebugPorts::default(), saved: None, applied: None, uncertain: false }
++    }
++    fn exchange(&mut self, arm: &mut Arm<'_>) {
++        use std::mem::swap;
++        swap(&mut self.files, &mut arm.dfp_files);
++        swap(&mut self.ports, &mut arm.dfp_ports);
++        swap(&mut self.saved, &mut arm.ap_view_saved);
++        swap(&mut self.applied, &mut arm.ap_view_applied);
++        swap(&mut self.uncertain, &mut arm.dap_uncertain);
++    }
++    pub fn run(&mut self, wire: &mut dyn CortexWire, phase: &str) -> Result<u32, String> {
++        let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, self.ap, None);
++        arm.debug_connection = true;
++        self.exchange(&mut arm);
++        let script = self.script.as_ref();
++        let globals = &mut self.globals;
++        let report = &mut |_| {};
++        let result = match phase {
++            "connect" => arm.attach(script, globals, report),
++            "disconnect" => arm.disconnect(script, globals, report, Ok(())).map(|_| 0),
++            "AfterHalt" | "ResetTarget" => {
++                if script.is_some_and(|s| s.has(phase)) {
++                    arm.hook(script, phase, globals, report)
++                        .and_then(|_| if phase == "ResetTarget" { arm.halt() } else { Ok(()) })
++                        .map(|_| 1)
++                } else { Ok(0) }
++            }
++            _ => Err("Unknown DFP lifecycle phase".into()),
++        };
++        if phase == "connect" && result.is_err() {
++            let _ = arm.disconnect(script, globals, report, Ok(()));
++        }
++        // The engine releases SWD after the disconnect hook.
++        arm.swj_used = false;
++        self.exchange(&mut arm);
++        result
++    }
++}
++
++// Borrow the controller route only for the explicit start operation. The
++// engine owns the transport and the original debugger's saved AP view.
++pub fn start_peer_on_swd(wire: &mut dyn CortexWire, clock: u32,
++    plan: &crate::SecondaryStart, vector: u32) -> Result<(), String> {
++    let mut arm = Arm::from_wire(Box::new(wire), clock, ArmLink::Swd,
++        plan.controller_ap(), plan.memory_ap());
++    let result = arm.attach(None, &mut None, &mut |_| {})
++        .and_then(|_| arm.start_secondary(plan, vector, &mut |_| {}));
++    arm.swj_used = false;
++    result
++}

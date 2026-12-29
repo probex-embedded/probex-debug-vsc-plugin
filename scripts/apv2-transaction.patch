@@ -1,0 +1,267 @@
+--- a/crates/probex-cortex-points/src/lib.rs
++++ b/crates/probex-cortex-points/src/lib.rs
+@@ -98,6 +98,9 @@
+ pub fn automatic(clock: u32, address: u32, g: Generic) -> FlashPointOp {
+     FlashPointOp::Automatic(address, owner(clock, g))
+ }
++pub fn group(clock: u32, pcs: Vec<u32>, g: Generic) -> FlashPointOp {
++    FlashPointOp::Group(pcs, owner(clock, g))
++}
+ fn owner(clock: u32, g: Generic) -> Box<dyn FlashPoint> {
+     Box::new(FlashPoints {
+         cache: Default::default(),
+@@ -196,6 +199,46 @@
+     fn hardware(&self) -> Vec<u32> {
+         self.tokens.keys().copied().collect()
+     }
++    fn group(&mut self, wire: &mut dyn CortexWire, pcs: &[u32]) -> Result<(), String> {
++        let owned = self.addresses();
++        if self.uncertain || pcs.iter().enumerate().any(|(i, pc)| owned.contains(pc) || pcs[..i].contains(pc)) {
++            return Err("Duplicate point or pending recovery".into());
++        }
++        let base = self.route().ok_or("Missing APv2 route")?;
++        if !wire.arm_native_capabilities().map_err(|e| e.to_string())?
++            .is_some_and(|caps| caps.supports_group(self.clock, true, pcs.len() as u8))
++        {
++            return pcs.iter().try_for_each(|&pc| self.automatic(wire, pc));
++        }
++        let op = probex_core::ArmNativeOp::group(pcs).map_err(|e| e.to_string())?;
++        self.uncertain = true;
++        let reply = wire.arm_apv2_point(self.clock, base, op)
++            .map_err(|e| e.to_string())?;
++        let n = reply.detail as usize;
++        if n > pcs.len() { return Err("Invalid FPB group receipt".into()); }
++        for (i, &pc) in pcs[..n].iter().enumerate() {
++            self.tokens.insert(pc, reply.token + i as u32);
++            self.heat.track(pc);
++            self.auto.insert(pc);
++        }
++        if reply.cleanup != probex_core::FirmwareStatus::Ok || reply.status != probex_core::FirmwareStatus::Ok {
++            self.uncertain = n != 0 || reply.cleanup != probex_core::FirmwareStatus::Ok;
++            return Err(format!("FPB group failed: {reply:?}"));
++        }
++        self.uncertain = false;
++        self.dirty = true;
++        for &pc in &pcs[n..] {
++            if let Err(e) = self.edit(wire, pc, true) {
++                for &undo in pcs.iter().take_while(|&&v| v != pc) {
++                    self.edit(wire, undo, false)?;
++                }
++                return Err(e);
++            }
++            self.heat.track(pc);
++            self.auto.insert(pc);
++        }
++        Ok(())
++    }
+     fn automatic(&mut self, wire: &mut dyn CortexWire, pc: u32) -> Result<(), String> {
+         if self.uncertain || self.addresses().contains(&pc) {
+             return Err("Point already owned or recovery pending".into());
+--- a/crates/probex-mcp/src/tools/core_mem/breakpoints.rs
++++ b/crates/probex-mcp/src/tools/core_mem/breakpoints.rs
+@@ -95,6 +95,28 @@
+                 "Flash policy must allow the complete Flash sector",
+             ));
+         }
++        if adaptive && action == "set_bp" && args.get("group").is_some() {
++            let group = args["group"].as_array().ok_or_else(|| ToolError::invalid_params("Expected addresses"))?;
++            let mut pcs = Vec::with_capacity(group.len());
++            for item in group {
++                let pc = item.as_u64().and_then(|n| u32::try_from(n).ok())
++                    .ok_or_else(|| ToolError::invalid_params("Invalid point address"))?;
++                let item = probex_cortex_points::binding_on(parse::opt_str(args, "device").unwrap(), pc, selected_ap)
++                    .map_err(|e| ToolError::runtime("flash_binding", e, None))?;
++                let (start, len) = probex_cortex_points::sector(&item, pc);
++                let range = probex_proto::AddressRange::new(start.into(), len.into()).unwrap();
++                if item.part != g.part || !ctx.policy.flash_range_allowed(range, &[bank]) {
++                    return Err(ToolError::invalid_params("Mixed banks or denied Flash range"));
++                }
++                pcs.push(pc);
++            }
++            if pcs.first() != Some(&address) {
++                return Err(ToolError::invalid_params("Missing first point"));
++            }
++            let installed = ctx.client.cortex_flash_point(session_id,
++                probex_cortex_points::group(clock_hz, pcs, g)).map_err(ToolError::from_client)?;
++            return Ok(json!({"installed":installed}));
++        }
+         let set = action == "set_bp";
+         ctx.client
+             .cortex_flash_point(
+--- a/crates/probex-runtime/src/engine/cortex_point.rs
++++ b/crates/probex-runtime/src/engine/cortex_point.rs
+@@ -12,6 +12,9 @@
+     fn hardware(&self) -> Vec<u32> {
+         Vec::new()
+     }
++    fn group(&mut self, wire: &mut dyn CortexWire, pcs: &[u32]) -> Result<(), String> {
++        pcs.iter().try_for_each(|&pc| self.automatic(wire, pc))
++    }
+     fn automatic(&mut self, _wire: &mut dyn CortexWire, _pc: u32) -> Result<(), String> {
+         Err("Automatic placement unavailable".into())
+     }
+@@ -44,6 +47,7 @@
+ pub enum FlashPointOp {
+     List,
+     Hardware,
++    Group(Vec<u32>, Box<dyn FlashPoint>),
+     Automatic(u32, Box<dyn FlashPoint>),
+     Set(u32, Box<dyn FlashPoint>),
+     Clear(u32),
+@@ -60,6 +64,18 @@
+         }
+         let auto = matches!(op, FlashPointOp::Automatic(..));
+         let (address, set) = match op {
++            FlashPointOp::Group(pcs, owner) => {
++                if self.flash_point.as_ref().is_some_and(|old| old.part() != owner.part()) {
++                    return Err("Cannot mix Flash banks".into());
++                }
++                let points = self.flash_point.get_or_insert(owner);
++                let result = points.group(&mut self.core_session, &pcs);
++                let list = points.addresses();
++                if list.is_empty() && points.ready() {
++                    self.flash_point = None;
++                }
++                return result.map(|_| list);
++            }
+             FlashPointOp::Hardware => {
+                 return Ok(self
+                     .flash_point
+--- a/third_party/probex-backend/crates/probex-cortex/src/cortex_patch.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/cortex_patch.rs
+@@ -320,6 +320,14 @@
+         return Err("Target changed during debug FLM".into());
+     }
+     for (&base, bytes) in expected {
++        // Keep post-switch validation for routed and special loader views.
++        // The ordinary FLM executor already compared each changed sector.
++        if !loader.external_flash && loader.fixed.is_none() && loader.pinned.is_none()
++            && target.bank().setup.is_none() && images.iter().any(|part| part.region.start == base)
++            && target.part() == 0
++        {
++            continue;
++        }
+         let unit = flash::sector_at(id, base);
+         let data = arm.read_flash_sector(base, unit as usize)?;
+         if data != *bytes {
+--- a/third_party/probex-backend/crates/probex-cortex/src/debug_context.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/debug_context.rs
+@@ -181,11 +181,13 @@
+     /// Run synchronous, pre-authorized RAM work while halted. The owner must
+     /// revalidate the physical target before upload and again before recovery.
+     /// A failed call must propagate any observed reset via the sticky latch.
+-    pub fn with_debug_context(
++    pub(super) fn with_debug_context(
+         &mut self,
+         core: Core,
+         ram: Range,
+         preflight: bool,
++        state: &Snapshot,
++        registers: Option<Vec<u32>>,
+         validate: impl Fn(&mut Self) -> Result<(), String>,
+         verify: impl FnOnce(&mut Self) -> Result<(), String>,
+         execute: impl FnOnce(&mut Self, &Cell<bool>) -> Result<(), String>,
+@@ -194,14 +196,13 @@
+             return Err("Invalid debug work RAM".into());
+         }
+         let reset = Cell::new(false);
+-        let state = self.core_snapshot(&reset, core)?;
+         // SRAM below the code boundary can be targeted by FPB v1.
+         if ram.start < 0x20000000 && state.fp & 1 != 0 {
+             return Err("Disable FPB before using lower SRAM for Flashloader".into());
+         }
+-        let saved = self.save_context(core, ram, &state)?;
++        let saved = self.save_context(core, ram, state, registers)?;
+         validate(self)?;
+-        if self.core_snapshot(&reset, core)? != state {
++        if self.core_snapshot(&reset, core)? != *state {
+             return Err("Debug context changed before upload".into());
+         }
+         if preflight {
+@@ -211,13 +212,11 @@
+         let restore = (|| {
+             self.require_recovery_halt(core, &reset)?;
+             validate(self)?;
+-            if self.core_snapshot(&reset, core)? != state {
++            if self.core_snapshot(&reset, core)? != *state {
+                 return Err("Debug core context changed before recovery".into());
+             }
+             self.restore_context(saved, &reset, validate)?;
+-            if self.core_snapshot(&reset, core)? != state {
+-                return Err("Debug core context changed during recovery".into());
+-            }
++            // The owner verifies the complete core and controller snapshot.
+             verify(self)
+         })();
+         combine(result, restore, "Restoring debug FLM context")
+@@ -333,12 +332,16 @@
+         core: Core,
+         ram: Range,
+         state: &Snapshot,
++        registers: Option<Vec<u32>>,
+     ) -> Result<SavedContext, String> {
+         // M0 has a fixed vector table at zero, even without VTOR.
+         if self.vector_table_range(core, state.vtor)?.overlaps(ram) {
+             return Err("Vector table overlaps the FLM work area".into());
+         }
+-        let saved = self.patch_registers()?;
++        let saved = match registers {
++            Some(regs) => regs,
++            None => self.patch_registers()?,
++        };
+         let cause = self.word(DFSR)?;
+         if matches!(
+             core,
+@@ -640,10 +643,8 @@
+             return Err("Lost halt before PC recovery".into());
+         }
+         self.regs(&[Reg::Write(15, saved[15])])?;
+-        if !self.patch_halt(reset)?
+-            || self.patch_registers()? != saved
+-            || (floating.is_some() && Some(self.float_registers()?) != floating)
+-        {
++        // Only PC was written since the full register verification.
++        if !self.patch_halt(reset)? || self.regs(&[Reg::Read(15)])? != [saved[15]] {
+             return Err("Debug FLM failed to restore RAM or registers".into());
+         }
+         Ok(())
+--- a/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
+@@ -300,6 +300,7 @@
+         let mut active_layout = plan.layout;
+         let relocatable =
+             generic && loader.pinned.is_none() && loader.fixed.is_none_or(|f| f.relocatable);
++        let mut registers = None;
+         if relocatable {
+             let mut avoid = target.forbidden_ranges().to_vec();
+             avoid.push(self.vector_table_range(core, state.core.vtor)?);
+@@ -317,6 +318,7 @@
+                     }
+                 }
+             }
++            registers = Some(regs);
+             if avoid.iter().any(|r| r.overlaps(active_layout.ram)) {
+                 let align = (loader.code_align.max(16) as u32).max(4);
+                 if self.secure_patch {
+@@ -346,6 +348,8 @@
+             core,
+             layout.ram,
+             preflight,
++            &state.core,
++            registers,
+             |arm| {
+                 if active.get() {
+                     return Err(
+@@ -364,9 +368,9 @@
+                 }
+                 arm.check_device_id(plan)?;
+                 controller.validate_environment(arm, &state.flash)?;
+-                // Called before RAM recovery and again after restoring the
+-                // registers, immediately before installing the application PC.
+-                if started.get() {
++                // Ordinary mapped sectors were verified after UnInit. Only
++                // bank switches and mapping hooks can change that view.
++                if started.get() && (xip || target.bank().setup.is_some()) {
+                     for part in images {
+                         let live = if arm.dfp_ports.apv2.is_some() {
+                             arm.read_flash_sector(part.region.start, part.bytes.len())?

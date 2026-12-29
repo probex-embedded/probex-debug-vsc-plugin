@@ -1,0 +1,48 @@
+--- a/debug_image.rs
++++ b/debug_image.rs
+@@ -63,6 +63,7 @@
+     files: Vec<String>,
+     lines: Lines,
+     statements: std::collections::BTreeSet<u32>,
++    continuations: Vec<(u32, u32)>,
+     code: BTreeMap<u32, Vec<u8>>,
+     functions: BTreeMap<u32, (u64, String)>,
+     pub(crate) symbols: HashMap<String, (u32, String, u32)>,
+@@ -277,7 +278,8 @@
+             let mut paths = HashMap::new();
+             while let Some((header, row)) = rows.next_row()? {
+                 let addr = row.address() as u32;
+-                if let Some((start, file, line)) = prev.take() {
++                let preceding = prev.take();
++                if let Some((start, file, line)) = preceding {
+                     if start < addr {
+                         image.lines.insert(start, (addr, file, line));
+                     }
+@@ -291,6 +293,7 @@
+                 // owning row at the same PC. Retain their statement markers.
+                 // A discriminator labels a block, not every instruction in it.
+                 let block = row.discriminator();
++                let same_block = discriminator == Some(block);
+                 let changed = block != 0 && discriminator.is_some_and(|d| d != block);
+                 if row.is_stmt() || row.prologue_end() || changed {
+                     image.statements.insert(addr);
+@@ -330,6 +333,19 @@
+                         meta.files.len() - 1
+                     })
+                 });
++                // A compiler can mark both the calculation and its store is_stmt.
++                // Only fold adjacent rows within the same line-program sequence.
++                if row.is_stmt() && same_block && !row.basic_block() && !row.prologue_end()
++                    && !row.epilogue_begin() && !image.functions.contains_key(&addr)
++                {
++                    if let Some((start, file, number)) = preceding {
++                        if start < addr && file == index && number == line.get() as u32
++                            && image.statements.contains(&start)
++                        {
++                            image.continuations.push((start, addr));
++                        }
++                    }
++                }
+                 prev = Some((addr, index, line.get() as u32));
+             }
+         }

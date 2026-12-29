@@ -1,0 +1,160 @@
+--- a/third_party/probex-backend/crates/probex-cortex/src/debug_context.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/debug_context.rs
+@@ -454,6 +454,123 @@
+ 
+         Ok(())
+     }
++    // Only the FLM buffer and the saved work RAM use this path. Both callers
++    // own a halted workspace and verify the complete contents after the write.
++    pub(super) fn write_debug_ram(&mut self, address: u32, bytes: &[u8]) -> Result<(), String> {
++        let ApPort::V2(base) = self.ap_port() else {
++            return self.write(address, bytes);
++        };
++        let transport = self.link.batch_transport();
++        if !matches!(self.link, ArmLink::Swd)
++            || bytes.len() < 128
++            || !Range::new(address, u32::try_from(bytes.len()).map_err(error)?)?
++                .valid_debug_workspace()
++        {
++            return self.write(address, bytes);
++        }
++
++        // ProbeX raw SWD transfers share a packet budget. Size the packet
++        // before touching the AP. A failed write must never be replayed.
++        let dp = |offset, value| ArmDapBatchOp::Transfer {
++            ap: false,
++            read: false,
++            offset,
++            value,
++        };
++        let read = |offset| ArmDapBatchOp::Transfer {
++            ap: false,
++            read: true,
++            offset,
++            value: 0,
++        };
++        let ap = |offset, value| ArmDapBatchOp::Transfer {
++            ap: true,
++            read: false,
++            offset,
++            value,
++        };
++        let caps = self.dfp_capabilities()?;
++        let port = ApPort::V2(base);
++        if !caps.has_swd_apv2_read()
++            || !caps.supports(transport, dp(8, 0))
++            || !port.can_snapshot(caps, transport, self.clock)?
++        {
++            return self.write(address, bytes);
++        }
++        let cost = caps.minimum_swd_hz(dp(8, 0))?.max(1);
++        let mut limit = u64::from(caps.max_operations).min(u64::from(self.clock) / cost) as usize;
++        while limit >= 8
++            && self
++                .wire
++                .arm_validate_dap_batch(caps, transport, self.clock, &vec![ap(12, 0); limit])
++                .is_err()
++        {
++            limit /= 2;
++        }
++        if limit < 8 {
++            return self.write(address, bytes);
++        }
++        // Mirror batch_apv2_select, including SELECT1 on a wide DP. Raw SWD
++        // writes require normal turnaround and no overrun detection.
++        let info = self.dfp_batch(&[dp(8, 1), read(0), dp(8, 0), read(4)])?;
++        let bits = info[1].value & 127;
++        if !matches!(bits, 12 | 20 | 32 | 40 | 48 | 52)
++            || base >> bits != 0
++            || info[3].value & 0xb3 != 0
++        {
++            return self.write(address, bytes);
++        }
++        let saved = SavedView::capture(port, &mut |op| self.view_register(op))?;
++        let original = saved.original_csw();
++        if original & 0xf00 != 0 {
++            return self.write(address, bytes);
++        }
++        let result = (|| {
++            let mode = (original & !0x37) | 0x12;
++            if original != mode {
++                self.view_register(port.csw(Some(mode))?)?;
++                if self.view_register(port.csw(None)?)? & 0x37 != 0x12 {
++                    // No payload was sent. Restore CSW before using individual writes.
++                    return Ok(false);
++                }
++            }
++            let mut ops = Vec::with_capacity(limit);
++            let mut offset = 0;
++            while offset < bytes.len() {
++                let at = address + offset as u32;
++                ops.clear();
++                if bits > 32 {
++                    ops.extend([dp(8, 5), dp(4, (base >> 32) as u32)]);
++                }
++                ops.extend([dp(8, base as u32 | 0xd00), ap(4, at)]);
++                // TAR can wrap at 1 KiB. Leave space for RDBUFF and CTRL/STAT.
++                let len = (bytes.len() - offset)
++                    .min(1024 - (at as usize & 1023))
++                    .min((limit - ops.len() - 2) * 4);
++                for word in bytes[offset..offset + len].chunks_exact(4) {
++                    ops.push(ap(12, u32::from_le_bytes(word.try_into().unwrap())));
++                }
++                let drain = ops.len();
++                ops.extend([read(12), read(4)]);
++                let items = self.exchange_batch(&ops, &[drain])?;
++                if items[drain + 1].value & 0xb2 != 0 {
++                    return Err("Sticky SWD error writing FLM workspace".into());
++                }
++                offset += len;
++            }
++            Ok(true)
++        })();
++        if combine(
++            result,
++            self.restore_port(saved),
++            "Restoring FLM transfer mode",
++        )? {
++            Ok(())
++        } else {
++            self.write(address, bytes)
++        }
++    }
++
+     fn restore_context(
+         &mut self,
+         context: SavedContext,
+@@ -471,7 +588,7 @@
+         if !self.patch_halt(reset)? {
+             return Err("Lost halt before RAM recovery".into());
+         }
+-        self.write(ram.start, &backup)?;
++        self.write_debug_ram(ram.start, &backup)?;
+         if self.read(ram.start, backup.len())? != backup {
+             return Err("Debug FLM failed to restore RAM".into());
+         }
+--- a/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
+@@ -366,7 +366,12 @@
+                 // registers, immediately before installing the application PC.
+                 if started.get() {
+                     for part in images {
+-                        if arm.read(part.region.start, part.bytes.len())? != part.bytes {
++                        let live = if arm.dfp_ports.apv2.is_some() {
++                            arm.read_flash_sector(part.region.start, part.bytes.len())?
++                        } else {
++                            arm.read(part.region.start, part.bytes.len())?
++                        };
++                        if live != part.bytes {
+                             return Err(format!(
+                                 "Flash mapping changed before PC recovery at {:#x}",
+                                 part.region.start
+@@ -488,7 +493,7 @@
+                         if !work.patch_halt(reset)? {
+                             return Err("Lost halt before FLM buffer upload".into());
+                         }
+-                        work.write(layout.buffer, bytes)?;
++                        work.write_debug_ram(layout.buffer, bytes)?;
+                         if work.read(layout.buffer, bytes.len())? != bytes {
+                             return Err("Debug FLM buffer mismatch".into());
+                         }

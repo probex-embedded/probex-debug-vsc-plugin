@@ -1,0 +1,138 @@
+.ls { --ls-grid:color-mix(in srgb,var(--text) 13%,transparent); display:flex; flex-direction:column; height:100%; min-height:200px; font-size:12px; padding-inline:12px }
+.ls [hidden] { display:none }
+.ls-bar,.ls-foot,.ls-group,.ls-timing,.ls-history { display:flex; align-items:center; flex:none; gap:8px; white-space:nowrap }
+.ls-bar,.ls-foot { min-height:36px; overflow-x:auto; scrollbar-width:thin; gap:12px; padding:4px 0 }
+.ls-bar{border-bottom:1px solid var(--border)}
+.ls button:hover:not(:disabled,.primary){background:var(--vscode-toolbar-hoverBackground,var(--hover))}
+.ls [data-ls=once] svg,.ls [data-ls=stream] svg { color:var(--cyan) }
+.ls .ls-bar .resume svg { color:var(--green) }
+.ls-bar [data-ls=chooseSignals] { color:var(--blue) }
+.ls-history { gap:2px; padding-block:3px; border-bottom:1px solid var(--border); overflow:auto; scrollbar-width:thin }
+.ls-history i { width:1px; height:14px; background:var(--border); margin-inline:5px; flex:none }
+.ls-history #ls-history { font:11px var(--mono); color:var(--text); min-width:135px; width:clamp(145px,36vw,286px); height:23px }
+.ls-history button { height:23px; padding-inline:5px }
+.ls-history [data-ls=freeze][aria-pressed=true] { color:var(--amber); background:color-mix(in srgb,var(--amber) 10%,transparent) }
+.ls-history [data-ls=reference] { color:var(--blue) }
+.ls-history [data-ls=reference].ls-mismatch { color:var(--amber) }
+.ls [data-ls=signal] { min-width:0; max-width:clamp(110px,22vw,360px); overflow:hidden; justify-content:start }
+.ls-group { gap:6px }
+.ls-right { margin-left:auto }
+.ls button,.ls select { font-size:12px; height:25px; padding:3px 7px; border-radius:3px; flex-shrink:0 }
+.ls [data-ls=signal],.ls table { font:12px var(--mono) }
+.ls [data-ls=signal] span { overflow:hidden; text-overflow:ellipsis }
+.ls [data-ls=signal] i { width:14px; height:2px; flex:none; background:var(--signal); border-radius:2px }
+.ls [data-ls=signal][aria-pressed=false] { opacity:.55; text-decoration:line-through }
+.ls [data-ls=trigger] svg { color:var(--amber) }
+.ls [data-ls=stop] { color:var(--amber) }
+.ls [data-ls=scope] { color:var(--blue) }
+.ls-body { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) fit-content(38%); align-items:stretch }
+.ls-plot { cursor:crosshair; touch-action:none; min-width:0; min-height:0; overflow:hidden; font:11px var(--mono); user-select:none }
+.ls-plot svg { display:block }
+.ls-empty { display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; height:100%; gap:6px; color:var(--muted) }
+.ls-empty svg { color:var(--cyan) }
+.ls.ls-welcome { min-height:min-content; padding:12px; gap:10px; align-items:center; justify-content:center; text-align:center; color:var(--muted) }
+.ls-welcome>span { text-wrap:balance; line-height:1.6 }
+.ls-welcome button.primary { height:28px; padding-inline:12px; font-size:13px }
+.ls-measure { min-width:258px; margin-left:8px; padding-left:10px; border-left:1px solid var(--border); overflow:auto }
+.ls-timing { padding:5px; justify-content:space-between; color:var(--muted) }
+.ls-timing b { font:12px var(--mono) }
+.ls table { border-collapse:collapse; width:100%; text-align:right; white-space:nowrap }
+.ls th { font-weight:400; color:var(--muted); font:12px var(--vscode-font-family,sans-serif) }
+.ls :is(th,td) { padding:5px; border-bottom:1px solid var(--border) }
+.ls :is(th,td):first-child { text-align:left }
+.ls-measure table { font-size:11px }
+.ls-measure :is(th,td) { padding:4px 3px }
+.ls-measure th:nth-child(2) { color:var(--amber) }
+.ls-measure th:nth-child(3) { color:var(--blue) }
+.ls-measure small { display:block; margin-top:6px; color:var(--muted); font-size:11px; text-align:center }
+.ls-measure .ls-frequency { color:var(--text); font:12px var(--mono); margin-top:9px }
+.ls-foot { min-height:31px; border-top:1px solid var(--border); padding:2px 0; gap:6px }
+#ls-meta { color:var(--muted); margin-right:auto; overflow-x:auto; scrollbar-width:none }
+#ls-meta b { font:12px var(--mono); color:var(--cyan) }
+#ls-meta .late { color:var(--amber) }
+.ls-time { margin-left:10px; font:11px var(--mono) }
+.ls [data-ls=cite] { color:var(--muted) }
+#ls-interval,#ls-table p { color:var(--muted) }
+#ls-table { overflow:auto; flex:1; min-height:0 }
+#ls-table table { min-width:420px; margin-bottom:7px }
+#ls-table thead { position:sticky; top:0; background:var(--bg) }
+#ls-table tbody tr:hover { background:var(--hover) }
+#ls-error { color:var(--vscode-errorForeground,var(--red)); max-height:40px; overflow:auto; flex-shrink:0 }
+@media(max-width:1120px){
+  .ls { padding-inline:10px }
+  .ls-bar { gap:9px }
+  .ls-group { gap:4px }
+  .ls select,.ls button { padding-inline:5px }
+  .ls-body { flex:1 1 128px; min-height:100px; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(74px,1fr) 26px }
+  .ls-measure { min-width:0; margin:0; padding:0; border:0; display:flex; gap:8px; align-items:center; scrollbar-width:thin }
+  .ls-measure table { width:max-content; flex:1 0 auto; min-width:max-content }
+  .ls-measure small,.ls-measure .ls-frequency,.ls-time { display:none }
+  .ls-measure .ls-empty { display:none }
+  .ls-measure tbody,.ls-measure tr { display:flex; align-items:center; justify-content:space-evenly; gap:6px }
+  .ls-measure thead,.ls-measure tr:first-child { display:none }
+  .ls-measure td { border:0; padding:0 }
+  .ls-measure td:nth-child(2)::before { content:"A "; color:var(--amber) }
+  .ls-measure td:nth-child(3)::before { content:"B "; color:var(--blue) }
+  .ls-measure td:nth-child(4)::before { content:"Δ "; color:var(--muted) }
+  .ls-measure td:nth-child(5)::before { content:var(--reference-difference,"B−参考 "); color:var(--muted) }
+}
+@media(max-width:945px){
+  .ls { padding-inline:7px }
+  .ls-bar { gap:6px }
+  .ls [data-ls=trigger] span { display:none }
+  .ls [data-ls=signal] { padding-inline:2px }
+}
+@media(max-width:745px){
+  .ls-bar { flex-wrap:wrap }
+  .ls { min-height:220px }
+  .ls-bar .ls-group:nth-child(3) { order:4; flex:1; flex-basis:40% }
+  .ls-bar .ls-group:nth-child(4) { order:5 }
+  .ls-timing span { display:none }
+  .ls-history button { padding-inline:3px }
+  .ls-history [data-ls=reference] svg { display:none }
+  .ls-history #ls-history { font-size:11px; width:clamp(150px,calc(100vw - 410px),286px) }
+}
+@media(max-width:540px){
+  .ls-history [data-ls=lock] span { display:none }
+}
+@media(max-width:440px){
+  .ls-body { flex-basis:151px; min-height:120px; grid-template-rows:minmax(74px,1fr) 46px }
+  .ls-measure tbody { flex-direction:column; align-items:flex-start; gap:1px }
+  .ls-bar .ls-group:first-child { flex-basis:100% }
+  .ls [data-ls=signal] { padding-inline:1px; font-size:11px }
+  .ls [data-ls=signal] i { width:9px }
+  .ls-history { padding-block:2px }
+  .ls-history #ls-history { min-width:65px; width:100px }
+  .ls-history [data-ls=freeze] span,.ls-history i { display:none }
+}
+@media(max-height:305px){
+  .ls-measure small:not(.ls-frequency) { display:none }
+}
+@media(max-height:249px){
+  .ls-measure .ls-frequency { display:none }
+}
+@media(max-height:230px){
+  .ls { min-height:190px }
+  .ls-body { flex-basis:110px; grid-template-rows:minmax(79px,1fr) 25px }
+  .ls-history { padding:0 }
+  .ls-measure small { display:none }
+  .ls-bar,.ls-foot { min-height:28px; padding-block:1px }
+}
+
+.ls-signals { flex:1 1 auto; min-width:84px; overflow-x:auto; scrollbar-width:thin }
+.ls [data-ls=scale][aria-pressed=true] { color:var(--cyan); background:color-mix(in srgb,var(--cyan) 10%,transparent) }
+.ls [data-ls=trigger] span { max-width:120px; text-overflow:ellipsis; overflow:hidden }
+.ls-plot { overflow-y:auto; scrollbar-width:thin; touch-action:pan-y }
+.ls-signals [data-ls=signal] { flex:none }
+.ls :is(.ls-bar,.ls-foot) select { min-width:max-content }
+
+.ls [data-ls=relative] { color:var(--muted); border:1px solid var(--border); margin-left:6px }
+.ls [data-ls=relative][aria-pressed=true] { color:var(--cyan); border-color:currentColor; background:color-mix(in srgb,var(--cyan) 8%,transparent) }
+#dialog:has(.ls-archive) { width:min(1250px,calc(100vw - 18px)); max-width:calc(100vw - 18px) }
+#dialog .ls-archive { height:calc(100vh - 88px); min-height:155px; padding-inline:0 }
+#dialog .ls-raw { margin:5px 0; color:var(--muted); border-top:1px solid var(--border) }
+#dialog .ls-raw summary { padding:4px; cursor:pointer }
+@media(max-height:400px) { .ls-history #ls-history { max-width:220px } }
+
+html:lang(en){--reference-difference:"B−Ref "}
+

@@ -1,0 +1,549 @@
+--- a/crates/probex-cortex-points/src/lib.rs
++++ b/crates/probex-cortex-points/src/lib.rs
+@@ -69,11 +69,14 @@
+ }
+ use probex_cortex::cortex_flash::{sector_at, sector_base, Generic};
+ pub fn binding(device: &str, address: u32) -> Result<Generic, String> {
++    binding_on(device, address, 0)
++}
++pub fn binding_on(device: &str, address: u32, ap: u8) -> Result<Generic, String> {
+     let c = Catalog::bundled_shared();
+     let mut matches = c
+         .devices
+         .iter()
+-        .filter(|d| d.name == device && d.ap == 0)
++        .filter(|d| d.name == device && d.ap == ap)
+         .flat_map(|d| {
+             d.banks
+                 .iter()
+@@ -83,7 +86,7 @@
+         .filter(|g| address & 1 == 0 && (probex_cortex::cortex_flash::code_start(g.part)..g.base + g.size).contains(&address));
+     let g = matches
+         .next()
+-        .ok_or("No SWD AP0 loader for this device and address")?;
++        .ok_or("No matching SWD loader for this device and address")?;
+     if matches.next().is_some() {
+         return Err("Ambiguous loader".into());
+     }
+@@ -125,7 +128,7 @@
+         let mut values = Vec::new();
+         loop {
+             let step = probe_step(g.part, g.pages(), Some(&g.device), &values)
+-                .ok_or("Halt Cortex-M core 0 in secure thread mode first")?;
++                .ok_or("Halt the selected Cortex-M core in secure thread mode first")?;
+             if step.identity.is_some() {
+                 break;
+             }
+@@ -135,12 +138,11 @@
+         }
+         let checks = values.try_into().map_err(|_| "Incomplete Flash probe")?;
+         let base = sector_base(g.part, address);
+-        let mut data = vec![0; sector_at(g.part, address) as usize];
+-        if let Some(old) = old {
+-            data.clone_from(&old.journal.original[&base]);
++        let data = if let Some(old) = old {
++            old.journal.original[&base].clone()
+         } else {
+-            in_view(arm, g.part, |arm| arm.debug_memory(base, &mut data, true))?;
+-        }
++            in_view(arm, g.part, |arm| arm.read_flash_sector(base, sector_at(g.part, address) as usize))?
++        };
+         let journal = Journal {
+             identity: identity_for(g.part, checks)?,
+             addresses,
+@@ -177,7 +179,7 @@
+ }
+ impl FlashPoints {
+     fn arm<'w>(&self, wire: &'w mut dyn CortexWire) -> Result<Arm<'w>, String> {
+-        let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
++        let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, self.g.ap, None);
+         if let Some(bus) = cortex_patch::point_bus(self.g.part) {
+             arm.bind_debug_bus(bus)?;
+         }
+@@ -185,6 +187,7 @@
+     }
+ }
+ impl FlashPoint for FlashPoints {
++    fn ap(&self) -> u8 { self.g.ap }
+     fn route(&self) -> Option<u64> { cortex_patch::physical_port(self.g.part) }
+     fn part(&self) -> u32 {
+         self.g.part
+--- a/crates/probex-mcp/src/tools/arm_native.rs
++++ b/crates/probex-mcp/src/tools/arm_native.rs
+@@ -161,12 +161,13 @@
+     if args.as_object().is_none_or(|o| {
+         o.keys().any(|k| match k.as_str() {
+             "session_id" | "action" | "apv2_base" => false,
++            "if_stop_id" => !matches!(action, "apv2_resume" | "apv2_step"),
+             "after_stop_id" | "timeout_ms" => action != "apv2_wait",
+             _ => true,
+         })
+     }) {
+         return Err(ToolError::invalid_params(
+-            "Unsupported APv2 options; APSEL and guarded controls cannot be combined with APv2",
++            "Unsupported APv2 options for this action",
+         ));
+     }
+     let base = parse::opt_u64(args, "apv2_base")?
+@@ -227,17 +228,18 @@
+     let (profile, caps) = match target {
+         DebugTarget::Riscv { .. } => (catalog.and_then(|c| c.rv32), None),
+         DebugTarget::CortexM { .. } => {
+-            let caps = if catalog.as_ref().is_some_and(|c| c.cortex_m.is_none()) {
+-                None
+-            } else {
+-                ctx.client
+-                    .arm_native_capabilities(session)
+-                    .map_err(ToolError::from_client)?
+-            };
++            // The session catalog filters by active link. A loader can release
++            // that link without changing the probe's native ARM capabilities.
++            let caps = ctx.client.arm_native_capabilities(session).map_err(ToolError::from_client)?;
+             (arm_profile(catalog, caps), caps)
+         }
+     };
+-    Ok(capabilities_json(profile, caps))
++    let mut result = capabilities_json(profile, caps);
++    if let (DebugTarget::CortexM { clock_hz, .. }, Some(caps)) = (target, caps) {
++        result["apv2_core"] = json!(caps.supports_apv2_core());
++        result["apv2_points"] = json!(caps.supports_apv2_points(clock_hz));
++    }
++    Ok(result)
+ }
+ 
+ fn arm_profile(
+@@ -411,7 +413,8 @@
+             (0x1_0000_9000, probex_core::Apv2Action::StepRegisters)
+         );
+         assert!(apv2_request("step", &args).is_err());
+-        for key in ["ap", "if_stop_id", "steps", "context"] {
++        assert!(apv2_request("apv2_step", &json!({"apv2_base":0,"if_stop_id":1})).is_ok());
++        for key in ["ap", "steps", "context"] {
+             args[key] = json!(1);
+             assert!(apv2_request("apv2_step", &args).is_err());
+             args.as_object_mut().unwrap().remove(key);
+--- a/crates/probex-mcp/src/tools/core_mem.rs
++++ b/crates/probex-mcp/src/tools/core_mem.rs
+@@ -102,7 +102,7 @@
+         let (base, op) = arm_native::apv2_request(action, args)?;
+         let stop = ctx
+             .client
+-            .arm_apv2(session_id, clock_hz, base, op)
++            .arm_apv2_guarded(session_id, clock_hz, base, op, parse::opt_u32(args, "if_stop_id")?)
+             .map_err(ToolError::from_client)?
+             .ok_or_else(|| {
+                 ToolError::invalid_params("APv2 unavailable for this firmware, payload or clock")
+--- a/crates/probex-mcp/src/tools/core_mem/breakpoints.rs
++++ b/crates/probex-mcp/src/tools/core_mem/breakpoints.rs
+@@ -61,6 +61,7 @@
+             ))
+         }
+     };
++    let selected_ap = parse::opt_u8(args, "ap")?.unwrap_or(default_ap);
+     let arm = matches!(target, DebugTarget::CortexM { .. });
+     let bp_kind = parse::opt_str(args, "kind").unwrap_or("hardware");
+     #[cfg(feature = "cortex-m-bundled")]
+@@ -69,21 +70,21 @@
+     if arm && matches!(action, "set_bp" | "clear_bp") && (bp_kind == "software" || adaptive) {
+         if !arm_dp
+             || !matches!(arch, TargetArch::ArmSwd)
+-            || parse::opt_u8(args, "ap")?.unwrap_or(default_ap) != 0
++            || selected_ap != default_ap
+             || parse::opt_str(args, "device").is_none()
+             || ctx.client.is_daemon()
+         {
+             return Err(ToolError::invalid_params(
+-                "Specify a catalog device with --daemon off and SWD AP0",
++                "Specify a catalog device with --daemon off and the session SWD port",
+             ));
+         }
+         let address = crate::tools::semantic::breakpoint_address(ctx, args, sid)?;
+-        let g = probex_cortex_points::binding(
++        let g = probex_cortex_points::binding_on(
+             parse::opt_str(args, "device").unwrap_or_default(),
+-            address,
++            address, selected_ap,
+         )
+         .map_err(|e| ToolError::runtime("flash_binding", e, None))?;
+-        if crate::tools::arm_dap::port(ctx, session_id, 0)? != probex_cortex_points::route(&g) {
++        if crate::tools::arm_dap::port(ctx, session_id, selected_ap)? != probex_cortex_points::route(&g) {
+             return Err(ToolError::invalid_params("Flash loader and debug port differ"));
+         }
+         let (base, size) = probex_cortex_points::sector(&g, address);
+@@ -340,7 +341,7 @@
+             && arm_dp
+             && matches!(arch, TargetArch::ArmSwd)
+             && !ctx.client.is_daemon()
+-            && parse::opt_u8(args, "ap")?.unwrap_or(default_ap) == 0
++            && selected_ap == default_ap
+         {
+             let mut list = list;
+             let hw = ctx
+--- a/crates/probex-mcp/src/tools/core_mem/schemas.rs
++++ b/crates/probex-mcp/src/tools/core_mem/schemas.rs
+@@ -21,6 +21,6 @@
+             "address":{"type":["integer","string"],"description":"Aligned target address for apv2_install"},
+             "span":{"type":"integer","minimum":1,"maximum":32768,"description":"Aligned power of two in bytes. Defaults to 2. Execute requires 2."},
+-            "apv2_base": {"type":["integer","string"],"description":"Required only for apv2_* actions. Full aligned ADIv6 MEM-AP address, without ap or guards. Registers are R0-R15 and xPSR. apv2_wait requires timeout_ms within native_caps limit."},
++            "apv2_base": {"type":["integer","string"],"description":"Required only for apv2_* actions. Full aligned ADIv6 MEM-AP address, without ap. apv2_step and apv2_resume accept if_stop_id. Registers are R0-R15 and xPSR. apv2_wait requires timeout_ms within native_caps limit."},
+             "ap": { "type": "integer", "description": "Cortex-M MEM-AP index" },
+             "if_stop_id": { "type": ["integer", "string"], "description": "Guard resume/step or match stop for trigger_candidates/step_past_owned" },
+             "token": { "type": ["integer", "string"], "description": "Mutation token for operation_result" },
+--- a/crates/probex-runtime/src/engine/cortex_point.rs
++++ b/crates/probex-runtime/src/engine/cortex_point.rs
+@@ -5,6 +5,7 @@
+ use probex_core::{ArmNativeOp as Op, ArmNativeReceipt, CortexWire, FirmwareStatus};
+ 
+ pub trait FlashPoint: Send {
++    fn ap(&self) -> u8 { 0 }
+     fn route(&self) -> Option<u64> { None }
+     fn part(&self) -> u32;
+     fn ready(&self) -> bool;
+@@ -125,7 +126,7 @@
+         op: Op,
+     ) -> Result<ArmNativeReceipt, SessionError> {
+         let wire = &mut self.core_session;
+-        let Some(points) = self.flash_point.as_mut().filter(|_| ap == 0) else {
++        let Some(points) = self.flash_point.as_mut().filter(|p| ap == p.ap()) else {
+             return Ok(wire.arm_native_command(hz, ap, op)?);
+         };
+         let (id, resume, wait_ms) = match op {
+@@ -137,16 +138,16 @@
+             return Err(failed("Restore Flash backups before execution".into()));
+         }
+         let route = points.route();
+-        let command = |wire: &mut dyn CortexWire, hz, ap, op| -> Result<ArmNativeReceipt,SessionError> {
++        let command = |wire: &mut probex_core::Session, hz, ap, op| -> Result<ArmNativeReceipt,SessionError> {
+             use probex_core::Apv2Action as A;
+             let Some(base) = route else { return Ok(wire.arm_native_command(hz,ap,op)?); };
+-            let action = match op {
+-                Op::Snapshot => A::Status,
+-                Op::Resume {..} => A::Resume,
+-                Op::Step {..} => A::StepRegisters,
++            let (action, expected) = match op {
++                Op::Snapshot => (A::Status, 0),
++                Op::Resume {stop_id,..} => (A::Resume, stop_id),
++                Op::Step {stop_id,..} => (A::StepRegisters, stop_id),
+                 _ => return Err(failed("Unknown Flash operation".into())),
+             };
+-            let stop = wire.arm_apv2_core(hz,base,action)?.ok_or_else(||failed("Missing APv2 receipt".into()))?;
++            let stop = wire.try_apv2_guarded(hz,base,action,expected)?.ok_or_else(||failed("Missing APv2 receipt".into()))?;
+             let mut r = stop.receipt;
+             r.core = Some(stop.core);
+             if let Some(regs) = stop.registers {
+@@ -227,14 +228,18 @@
+         if !hardware {
+             points.patch(wire, pc, true).map_err(failed)?;
+         }
+-        let step = command(wire,
+-            hz,
+-            ap,
+-            Op::Step {
+-                stop_id: 0,
+-                wait_ms,
+-            },
+-        );
++        let step = (|| {
++            // An FLM run creates a fresh stop. Do not reuse the pre-patch
++            // token, or step an unrelated PC if the loader was interrupted.
++            let stop_id = if route.is_some() {
++                let current = command(wire, hz, ap, Op::Snapshot)?;
++                if current.pc != Some(pc) || !current.core.is_some_and(|c| c.halted) {
++                    return Err(failed("Stop moved before step".into()));
++                }
++                current.stop_id.ok_or_else(|| failed("Missing step stop".into()))?
++            } else { 0 };
++            command(wire, hz, ap, Op::Step { stop_id, wait_ms })
++        })();
+         let completed = step.as_ref().is_ok_and(|r| {
+             r.status == FirmwareStatus::Ok
+                 && r.cleanup == FirmwareStatus::Ok
+--- a/crates/probex-runtime/src/engine/extensions.rs
++++ b/crates/probex-runtime/src/engine/extensions.rs
+@@ -75,6 +75,7 @@
+     #[cfg(feature = "cortex-points")]
+     fn point_control(
+         &mut self,
++        ap: u8,
+         hz: u32,
+         steps: Option<u32>,
+     ) -> Result<ArmCoreStatus, SessionError> {
+@@ -92,7 +93,7 @@
+         };
+         let mut remaining = steps.unwrap_or(1);
+         loop {
+-            let r = self.flash_control(hz, 0, op)?;
++            let r = self.flash_control(hz, ap, op)?;
+             let status = r
+                 .core
+                 .filter(|_| r.status == FirmwareStatus::Ok && r.cleanup == FirmwareStatus::Ok)
+@@ -635,6 +636,7 @@
+                 None
+             }
+             EngineCommand::ArmApv2 {
++                guard,
+                 clock_hz,
+                 base,
+                 action,
+@@ -652,19 +654,23 @@
+                     return None;
+                 }
+                 use probex_core::{Apv2Action as A, ArmNativeOp as Op};
+-                if matches!(action,A::Resume|A::Step) && self.flash_point.as_ref().and_then(|p|p.route()) == Some(base) {
++                #[cfg(feature = "cortex-points")]
++                if let Some(ap) = self.flash_point.as_ref()
++                    .filter(|p| p.route() == Some(base) && matches!(action, A::Resume | A::Step))
++                    .map(|p| p.ap()) {
++                    let stop_id = guard.unwrap_or_default();
+                     let op = match action {
+-                        A::Resume => Op::Resume {stop_id:0,wait_ms:100},
+-                        _ => Op::Step {stop_id:0,wait_ms:100},
++                        A::Resume => Op::Resume {stop_id,wait_ms:0},
++                        _ => Op::Step {stop_id,wait_ms:0},
+                     };
+-                    let result = self.flash_control(clock_hz,0,op).map(|receipt|receipt.core.map(|core|probex_core::Apv2Stop{receipt,core,registers:None}));
++                    let result = self.flash_control(clock_hz,ap,op).map(|receipt|receipt.core.map(|core|probex_core::Apv2Stop{receipt,core,registers:None}));
+                     let _ = respond_to.send(result);
+                     return None;
+                 }
+                 // ADIv6 addresses must never alias entries in the APSEL stop ledger.
+                 let result = self
+                     .core_session
+-                    .try_apv2_core(clock_hz, base, action)
++                    .try_apv2_guarded(clock_hz, base, action, guard.unwrap_or_default())
+                     .map_err(SessionError::from);
+                 let _ = respond_to.send(result);
+                 None
+@@ -765,8 +771,8 @@
+                 respond_to,
+             } => {
+                 #[cfg(feature = "cortex-points")]
+-                if self.flash_point.is_some() && ap == 0 {
+-                    let res = self.point_control(clock_hz, None);
++                if self.flash_point.as_ref().is_some_and(|p| p.ap() == ap && p.route().is_none()) {
++                    let res = self.point_control(ap, clock_hz, None);
+                     self.check_arm_reset(ap, res.as_ref().ok());
+                     let _ = respond_to.send(res);
+                     return None;
+@@ -786,8 +792,8 @@
+                 respond_to,
+             } => {
+                 #[cfg(feature = "cortex-points")]
+-                if self.flash_point.is_some() && ap == 0 {
+-                    let res = self.point_control(clock_hz, Some(steps));
++                if self.flash_point.as_ref().is_some_and(|p| p.ap() == ap && p.route().is_none()) {
++                    let res = self.point_control(ap, clock_hz, Some(steps));
+                     self.check_arm_reset(ap, res.as_ref().ok());
+                     let _ = respond_to.send(res);
+                     return None;
+--- a/crates/probex-runtime/src/engine/mod.rs
++++ b/crates/probex-runtime/src/engine/mod.rs
+@@ -735,6 +735,7 @@
+         respond_to: extensions::Resp<crate::Apv2DebugReply>,
+     },
+     ArmApv2 {
++        guard: Option<u32>,
+         clock_hz: u32,
+         base: u64,
+         action: probex_core::Apv2Action,
+--- a/crates/probex-runtime/src/engine/scripted.rs
++++ b/crates/probex-runtime/src/engine/scripted.rs
+@@ -2699,6 +2699,7 @@
+         let (respond_to, rx) = std::sync::mpsc::sync_channel(1);
+         assert!(engine
+             .handle_extension(super::EngineCommand::ArmApv2 {
++                guard: None,
+                 clock_hz: 1_000_000,
+                 base: 0x1_0000_9000,
+                 action: probex_core::Apv2Action::StepRegisters,
+--- a/crates/probex-runtime/src/runtime_ext.rs
++++ b/crates/probex-runtime/src/runtime_ext.rs
+@@ -708,12 +708,12 @@
+             "session":session, "clock_hz":clock_hz, "base":base, "action":action,
+         }),
+         EngineCommand::ArmApv2 {
+-            clock_hz,
++            guard, clock_hz,
+             base,
+             action,
+             ..
+         } => json!({
+-            "session":session, "clock_hz":clock_hz, "base":base, "action":action,
++            "session":session, "clock_hz":clock_hz, "base":base, "action":action, "guard":guard,
+         }),
+         EngineCommand::ArmNativeCommand {
+             clock_hz, ap, op, ..
+@@ -2366,7 +2366,15 @@
+         base: u64,
+         action: probex_core::Apv2Action,
+     ) -> Result<Option<probex_core::Apv2Stop>, ClientError> {
++        self.arm_apv2_guarded(session, clock_hz, base, action, None)
++    }
++
++    pub fn arm_apv2_guarded(
++        &self, session: SessionId, clock_hz: u32, base: u64,
++        action: probex_core::Apv2Action, guard: Option<u32>,
++    ) -> Result<Option<probex_core::Apv2Stop>, ClientError> {
+         self.call_session(session, "arm_apv2", |respond_to| EngineCommand::ArmApv2 {
++            guard,
+             clock_hz,
+             base,
+             action,
+@@ -3072,6 +3080,7 @@
+ 
+ #[derive(serde::Deserialize)]
+ struct RpcArmApv2Args {
++    guard: Option<u32>,
+     session: SessionId,
+     clock_hz: u32,
+     base: u64,
+@@ -3667,6 +3676,7 @@
+                 run_session!(
+                     args.session,
+                     ArmApv2 {
++                        guard: args.guard,
+                         clock_hz: args.clock_hz,
+                         base: args.base,
+                         action: args.action,
+--- a/third_party/probex-backend/crates/probex-core/src/session/arm_native.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/arm_native.rs
+@@ -206,15 +206,15 @@
+     u64::from(clock) * 500 >= u64::from(clocks) * 1000
+ }
+ 
+-fn apv2_request(base: u64, clock: u32, action: Apv2Action, token: u32) -> Vec<u8> {
++fn apv2_request(base: u64, clock: u32, action: Apv2Action, token: u32, expected: u32) -> Vec<u8> {
+     use Apv2Action::*;
+     let (code, wait, arg) = match action {
+         Status => (1, 0, 0),
+         Halt => (2, 0, 0),
+-        Resume => (3, 0, 0),
+-        Step => (4, 0, 0),
++        Resume => (3, 0, expected),
++        Step => (4, 0, expected),
+         Wait { after, wait_ms } => (5, wait_ms, after),
+-        StepRegisters => (STEP_REGS, 0, 0),
++        StepRegisters => (STEP_REGS, 0, expected),
+         Registers => (READ_REGS, 0, 0),
+     };
+     let mut bytes = header(APV2, code, wait, clock, token, arg);
+@@ -312,6 +312,7 @@
+         clock: u32,
+         base: u64,
+         action: Apv2Action,
++        expected: u32,
+         max_payload: usize,
+         mut exchange: impl FnMut(&[u8]) -> Result<Vec<u8>, ProberError>,
+     ) -> Result<Option<Apv2Stop>, ProberError> {
+@@ -351,7 +352,7 @@
+         } else {
+             0
+         };
+-        let payload = apv2_request(base, clock, action, token);
++        let payload = apv2_request(base, clock, action, token, expected);
+         let result = exchange(&payload).and_then(|response| {
+             parse_stop(
+                 &response,
+@@ -700,11 +701,18 @@
+         base: u64,
+         action: Apv2Action,
+     ) -> Result<Option<Apv2Stop>, ProberError> {
++        self.try_apv2_guarded(clock, base, action, 0)
++    }
++
++    pub fn try_apv2_guarded(
++        &mut self, clock: u32, base: u64, action: Apv2Action, expected: u32,
++    ) -> Result<Option<Apv2Stop>, ProberError> {
+         self.require_initialized()?;
+         let stop = self.arm_native.try_apv2_core(
+             clock,
+             base,
+             action,
++            expected,
+             self.transport.max_payload(),
+             |bytes| Ok(self.transport.exchange(TUNNEL_ARM, bytes)?),
+         )?;
+@@ -887,7 +895,8 @@
+     fn apv2_preserves_component_and_wire_clock() {
+         for base in [0, 0x9000, 0x1_0000_4000, 0x000f_ffff_ffff_f000] {
+             for hz in [1_000_000, 4_000_000, 16_000_000] {
+-                let b = apv2_request(base, hz, Apv2Action::StepRegisters, 42);
++                let b = apv2_request(base, hz, Apv2Action::StepRegisters, 42, 73);
++                assert_eq!(&b[13..17], &73u32.to_le_bytes());
+                 assert_eq!(&b[..3], &[NATIVE, APV2, STEP_REGS]);
+                 assert_eq!(&b[5..9], &hz.to_le_bytes());
+                 assert_eq!(&b[17..], &base.to_le_bytes());
+--- a/third_party/probex-backend/crates/probex-cortex/src/cortex_patch.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/cortex_patch.rs
+@@ -279,8 +279,7 @@
+         {
+             return Err("Unexpected FLM sector".into());
+         }
+-        let mut data = vec![0; unit as usize];
+-        arm.debug_memory(base, &mut data, true)?;
++        let data = arm.read_flash_sector(base, unit as usize)?;
+         live.insert(base, data);
+     }
+     let plan = journal.plan(checks, &live, restore)?;
+@@ -318,8 +317,7 @@
+     }
+     for (&base, bytes) in expected {
+         let unit = flash::sector_at(id, base);
+-        let mut data = vec![0; unit as usize];
+-        arm.debug_memory(base, &mut data, true)?;
++        let data = arm.read_flash_sector(base, unit as usize)?;
+         if data != *bytes {
+             return Err("Debug FLM verification failed".into());
+         }
+--- a/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
+@@ -448,12 +448,12 @@
+                 // memory-mapped read mode. Never read XIP in erase/program mode.
+                 let mapped_read = |arm: &mut Self, s: Range| -> Result<Vec<u8>, String> {
+                     if !xip {
+-                        return arm.read(s.start, s.size as usize);
++                        return arm.read_flash_sector(s.start, s.size as usize);
+                     }
+                     init(arm, 3)?;
+-                    let data = arm.read(s.start, s.size as usize)?;
++                    let data = arm.read_flash_sector(s.start, s.size as usize)?;
+                     finish(arm, 3)?;
+-                    if arm.read(s.start, s.size as usize)? != data {
++                    if arm.read_flash_sector(s.start, s.size as usize)? != data {
+                         return Err(format!(
+                             "XIP mapping changed after UnInit at {:#x}",
+                             s.start
+--- a/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
+@@ -2395,6 +2395,31 @@
+         }
+     }
+ 
++    // Only called for whole, catalog-resolved FLM sectors in read mode.
++    // Ordinary reads (including MMIO) keep their original transfer widths.
++    #[cfg(feature = "bundled-catalog")]
++    pub fn read_flash_sector(&mut self, address: u32, len: usize) -> Result<Vec<u8>, String> {
++        self.require_dap()?;
++        if let Some(base) = self.dfp_ports.apv2 {
++            if matches!(self.link, ArmLink::Swd) && address % 4 == 0 && len % 4 == 0 && len >= 8
++                && self.dfp_capabilities()?.has_swd_apv2_read()
++            {
++                let words = u32::try_from(len / 4).map_err(error)?;
++                if let Some(data) = self.wire.arm_apv2_mem_read(self.clock, base, address, words)
++                    .map_err(|failure| self.block_read_failed(failure))? {
++                    if data.len() != len {
++                        self.dap_uncertain = true;
++                        return Err("Short APv2 Flash read".into());
++                    }
++                    return Ok(data);
++                }
++            }
++        }
++        let mut bytes = vec![0; len];
++        self.debug_memory(address, &mut bytes, true)?;
++        Ok(bytes)
++    }
++
+     fn core_apv2_transfer(
+         &mut self,
+         ap: u64,

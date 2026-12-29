@@ -1,0 +1,563 @@
+--- a/third_party/probex-backend/crates/probex-cortex/src/debug_context.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/debug_context.rs
+@@ -2,6 +2,8 @@
+ //! Single-domain core and work RAM preservation. No Flash controller access.
+ use super::*;
+ use crate::debug_mcu::Core;
++const DEMCR: u32 = 0xe000_edfc;
++const TRCENA: u32 = 1 << 24;
+ const FP_CTRL: u32 = 0xe0002000;
+ 
+ #[derive(PartialEq)]
+@@ -14,6 +16,17 @@
+ }
+ 
+ impl Snapshot {
++    // Keep the original snapshot for preflight. Actual FLM calls run with
++    // trace gated, so every subsequent snapshot must see that same state.
++    pub(super) fn suspend_trace(&mut self, preflight: bool) -> Option<u32> {
++        if preflight || self.demcr & TRCENA == 0 {
++            return None;
++        }
++        let saved = self.demcr;
++        self.demcr &= !TRCENA;
++        Some(saved)
++    }
++
+     pub(super) fn min_stack_address(&self) -> Option<u32> {
+         let [msp_lim, _] = self.extended.as_ref()?.limits?;
+         (msp_lim != 0).then_some(msp_lim)
+@@ -79,14 +92,15 @@
+ }
+ 
+ impl Core {
+-    pub(super) fn faulted(self, arm: &mut Arm<'_>) -> Result<bool, String> {
++    pub(super) fn check_faults(self, arm: &mut Arm<'_>) -> Result<(), String> {
+         if matches!(self, Self::M0 | Self::M0Plus | Self::M23) {
+-            return Ok(false);
+-        }
+-        if arm.dfp_ports.apv2.is_some() {
+-            return Ok(arm.patch_words(&[0xe000ed28, 0xe000ed2c])? != [0, 0]);
+-        }
+-        Ok(arm.word(0xe000ed28)? != 0 || arm.word(0xe000ed2c)? != 0)
++            return Ok(());
++        }
++        let faults = arm.patch_words(&[0xe000_ed28, 0xe000_ed2c])?;
++        if faults != [0, 0] {
++            return Err(format!("Debug FLM: CFSR={:#010x}, HFSR={:#010x}", faults[0], faults[1]));
++        }
++        Ok(())
+     }
+ }
+ 
+@@ -178,11 +192,50 @@
+         };
+         vector_table_span(core, vtor, ictr)
+     }
++    // The executor AP is already selected. Never restore a stale register
++    // after reset, resume, or a concurrent change to the other DEMCR bits.
++    pub(super) fn with_flm_trace(
++        &mut self,
++        reset: &Cell<bool>,
++        saved: Option<u32>,
++        work: impl FnOnce(&mut Self) -> Result<(), String>,
++    ) -> Result<(), String> {
++        let Some(saved) = saved else { return work(self) };
++        let gated = saved & !TRCENA;
++        if !self.patch_halt(reset)? || self.word(DEMCR)? != saved {
++            return Err("Debug FLM: halt or DEMCR changed before trace suspension".into());
++        }
++        let result = self.write_word(DEMCR, gated).and_then(|_| {
++            let actual = self.word(DEMCR)?;
++            if actual != gated {
++                return Err(format!("Debug FLM: cannot suspend trace, DEMCR={actual:#010x}"));
++            }
++            work(self)
++        });
++        let restore = (|| {
++            if !self.patch_halt(reset)? {
++                return Err("Lost halt before restoring DEMCR".into());
++            }
++            let current = self.word(DEMCR)?;
++            if current == saved { return Ok(()); }
++            if current != gated {
++                return Err(format!("DEMCR changed during debug FLM: {current:#010x}"));
++            }
++            self.write_word(DEMCR, saved)?;
++            if self.word(DEMCR)? != saved {
++                return Err("DEMCR readback mismatch".into());
++            }
++            Ok(())
++        })();
++        combine(result, restore, "Restoring debug FLM trace gate")
++    }
++
+     /// Run synchronous, pre-authorized RAM work while halted. The owner must
+     /// revalidate the physical target before upload and again before recovery.
+     /// A failed call must propagate any observed reset via the sticky latch.
+     pub(super) fn with_debug_context(
+         &mut self,
++        reset: &Cell<bool>,
+         core: Core,
+         ram: Range,
+         preflight: bool,
+@@ -195,27 +248,26 @@
+         if !ram.valid_debug_workspace() {
+             return Err("Invalid debug work RAM".into());
+         }
+-        let reset = Cell::new(false);
+         // SRAM below the code boundary can be targeted by FPB v1.
+         if ram.start < 0x20000000 && state.fp & 1 != 0 {
+             return Err("Disable FPB before using lower SRAM for Flashloader".into());
+         }
+         let saved = self.save_context(core, ram, state, registers)?;
+         validate(self)?;
+-        if self.core_snapshot(&reset, core)? != *state {
++        if self.core_snapshot(reset, core)? != *state {
+             return Err("Debug context changed before upload".into());
+         }
+         if preflight {
+             return verify(self);
+         }
+-        let result = execute(self, &reset);
++        let result = execute(self, reset);
+         let restore = (|| {
+-            self.require_recovery_halt(core, &reset)?;
++            self.require_recovery_halt(core, reset)?;
+             validate(self)?;
+-            if self.core_snapshot(&reset, core)? != *state {
++            if self.core_snapshot(reset, core)? != *state {
+                 return Err("Debug core context changed before recovery".into());
+             }
+-            self.restore_context(saved, &reset, validate)?;
++            self.restore_context(saved, reset, validate)?;
+             // The owner verifies the complete core and controller snapshot.
+             verify(self)
+         })();
+@@ -269,16 +321,23 @@
+         if !self.patch_halt(reset)? {
+             return Err("Lost halt before core snapshot".into());
+         }
+-        let scb = self.patch_words(&[0xe000ed00, 0xe000ed04, 0xe000edfc])?;
+-        if !core.matches(scb[0])
+-            || scb[1] & icsr_mask != 0
+-            || core.faulted(self)?
+-            || scb[2] & (1 << 24) != 0
+-            || core != Core::M0
+-                && self.word(0xe000ed90)? & 0xff00 != 0
+-                && self.word(0xe000ed94)? & 1 != 0
+-        {
+-            return Err("Unsafe halt, trace, MPU or exception state for debug FLM".into());
++        let scb = self.patch_words(&[0xe000_ed00, 0xe000_ed04, DEMCR])?;
++        if !core.matches(scb[0]) {
++            return Err(format!("Debug FLM: unexpected CPUID={:#010x}", scb[0]));
++        }
++        if scb[1] & icsr_mask != 0 {
++            return Err(format!("Debug FLM: ICSR={:#010x}, active={}, pending={}",
++                scb[1], scb[1] & 0x1ff, (scb[1] >> 12) & 0x1ff));
++        }
++        core.check_faults(self)?;
++        if scb[2] == u32::MAX {
++            return Err("Debug FLM: invalid DEMCR read".into());
++        }
++        if core != Core::M0 && self.word(0xe000_ed90)? & 0xff00 != 0 {
++            let ctrl = self.word(0xe000_ed94)?;
++            if ctrl & 1 != 0 {
++                return Err(format!("Debug FLM: MPU enabled, MPU_CTRL={ctrl:#010x}"));
++            }
+         }
+         let fp = self.word(FP_CTRL)?;
+         if fp >> 28 != 0
+@@ -323,7 +382,7 @@
+             } else {
+                 0
+             },
+-            demcr: self.word(0xe000edfc)?,
++            demcr: scb[2],
+         })
+     }
+ 
+@@ -355,7 +414,9 @@
+         ) && (saved[13] != saved[17 + ((saved[19] >> 25) & 1) as usize]
+             || saved[13] == 0
+             || saved[13] & 3 != 0
+-            || saved[14] >= 0xff000000
++            // Reset leaves LR at all ones. In privileged Thread mode this
++            // is a saved sentinel, never the return address used by the FLM.
++            || (saved[14] >= 0xff000000 && saved[14] != u32::MAX)
+             || matches!(
+                 saved[14],
+                 0xfeff_fffe | 0xfeff_ffff | 0xfefe_fefd | 0xfefe_fffd
+@@ -457,13 +518,12 @@
+         // exception in the NVIC. Never synthesize a return to thread mode.
+         if self.word(0xe000ed04)? & 0x1ff != 0
+             || self.patch_registers()?[16] & 0x1ff != 0
+-            || core.faulted(self)?
+             || !self.patch_halt(reset)?
+         {
+             return Err("Unsafe exception state during FLM recovery".into());
+         }
+ 
+-        Ok(())
++        core.check_faults(self)
+     }
+     // Only FLM code, its buffer and saved work RAM use this path. Callers
+     // own a halted workspace and verify the complete contents after the write.
+--- a/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
+@@ -294,7 +294,7 @@
+             }
+         }
+         self.check_device_id(plan)?;
+-        let state = self.patch_guard(&reset, core, controller)?;
++        let mut state = self.patch_guard(&reset, core, controller)?;
+         controller.check(&state.flash, plan, loader.flash.start)?;
+         let mut active_loader = std::borrow::Cow::Borrowed(loader);
+         let mut active_layout = plan.layout;
+@@ -344,7 +344,9 @@
+         // CPU can fetch the original XIP window again.
+         let started = Cell::new(false);
+         let completed = Cell::new(false);
+-        let result = self.with_debug_context(
++        let trace = state.core.suspend_trace(preflight);
++        let transaction = |arm: &mut Self| arm.with_debug_context(
++            &reset,
+             core,
+             layout.ram,
+             preflight,
+@@ -417,11 +419,11 @@
+                         arm.call_entry(loader, layout, entry, args, timeout, Some(reset))?;
+                     if arm.word(DFSR)? != 2
+                         || !arm.patch_halt(reset)?
+-                        || core.faulted(arm)?
+                         || arm.word(0xe000ed04)? & 0x1ff != 0
+                     {
+                         return Err("Unexpected debug FLM stop".into());
+                     }
++                    core.check_faults(arm)?;
+                     if value != 0 {
+                         let error = Err(format!("Debug FLM entry +{entry:#x} returned {value:#x}"));
+                         if value == 2
+@@ -525,7 +527,7 @@
+                 Ok(())
+             },
+         );
+-        result?;
++        self.with_flm_trace(&reset, trace, transaction)?;
+         if !preflight {
+             if !self.patch_halt(&reset)? || self.word(DFSR)? != 2 {
+                 return Err("Unexpected stop before debug FLM cleanup".into());
+--- a/third_party/probex-backend/crates/probex-cortex/src/cortex_flash.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/cortex_flash.rs
+@@ -140,6 +140,14 @@
+     }
+ }
+ 
++// For optional Security Extension profiles the device name alone cannot
++// predict DHCSR.S_SDE. Require both halt samples to agree. The executor
++// independently checks authorization, DSCSR.CDS and ID_PFR1 before any FLM.
++pub fn halt_is_secure(p: &Generic, first: u32) -> bool {
++    p.secure || (matches!(p.core.as_str(), "Cortex-M33" | "Cortex-M35P")
++        && first & (1 << 20) != 0)
++}
++
+ pub fn probe_step(
+     part: u32,
+     pages: u32,
+@@ -150,7 +158,7 @@
+     if n > MAX_PROBE_WORDS {
+         return None;
+     }
+-    let halted = expected_halt(generic(part).is_some_and(|g| g.secure));
++    let halted = expected_halt(generic(part).is_some_and(|g| halt_is_secure(&g, values.get(1).copied().unwrap_or(0))));
+     if n >= 2 && values[1] & 0x027f0005 != halted {
+         return None;
+     }
+@@ -363,7 +371,7 @@
+         || c[3] & 0x1ff != 0
+         || [c[1], c[9]]
+             .iter()
+-            .any(|v| v & 0x027f0005 != expected_halt(p.secure))
++            .any(|v| v & 0x027f0005 != expected_halt(halt_is_secure(&p, c[1])))
+     {
+         return Err(
+             "Flashloader requires a matching halted core in thread mode with caches off".into(),
+--- a/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
+@@ -50,11 +50,20 @@
+                 result
+             });
+         }
+-        if target.secure_v81(&settings.core) {
++        let banked = target.part() == 0 && target.loader().fixed.is_none()
++            && matches!(settings.core.as_str(), "Cortex-M33" | "Cortex-M35P")
++            // Do not consume DHCSR.S_RESET_ST before patch_halt.
++            && self.word(0xe000_ee08)? & (1 << 16) != 0;
++        if target.secure_v81(&settings.core) || banked {
+             self.check_debug_authentication(Some(CortexSecurityState::Secure))?;
+             self.secure_patch = true;
+-            let result =
+-                self.patch_on_executor(target, settings, images, before, identity, preflight);
++            let result = if banked {
++                self.with_secure_debug_view(&settings.core, |arm| {
++                    arm.patch_on_executor(target, settings, images, before, identity, preflight)
++                })
++            } else {
++                self.patch_on_executor(target, settings, images, before, identity, preflight)
++            };
+             self.secure_patch = false;
+             return result;
+         }
+@@ -321,7 +330,7 @@
+             registers = Some(regs);
+             if avoid.iter().any(|r| r.overlaps(active_layout.ram)) {
+                 let align = (loader.code_align.max(16) as u32).max(4);
+-                if self.secure_patch {
++                if self.secure_patch && (loader.session.is_some() || target.secure_v81(&settings.core)) {
+                     return Err("Reserved loader RAM overlaps active context".into());
+                 }
+                 let ws = context::pick_debug_workspace(
+--- a/crates/probex-cortex-points/src/lib.rs
++++ b/crates/probex-cortex-points/src/lib.rs
+@@ -127,7 +127,12 @@
+         addresses: Vec<u32>,
+         old: Option<&Point>,
+     ) -> Result<Self, String> {
+-        finish_step(g.secure, arm)?;
++        let secure = if matches!(g.core.as_str(), "Cortex-M33" | "Cortex-M35P") && !g.secure {
++            arm.word(0xe000_ee08)? & (1 << 16) != 0
++        } else {
++            g.secure
++        };
++        finish_step(secure, arm)?;
+         let mut values = Vec::new();
+         loop {
+             let step = probe_step(g.part, g.pages(), Some(&g.device), &values)
+@@ -162,7 +167,7 @@
+         Ok(Self {
+             journal,
+             path,
+-            secure: g.secure,
++            secure,
+             device: g.device.clone(),
+         })
+     }
+--- a/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
+@@ -505,7 +505,17 @@
+                     }
+                     call(work, loader.erase_sector, [s.start, 0, 0], loader.erase_ms)?;
+                     finish(work, 1)?;
+-                    if mapped_read(work, s)?.iter().any(|&b| b != loader.erased) {
++                    // Match the download path for internal CMSIS loaders. Between
++                    // erase and ProgramPage the debug bus can see stale lines or
++                    // uninitialised ECC. Only the FLM can check blank memory.
++                    // Keep the full post-UnInit comparison before restoring PC.
++                    if generic && !xip {
++                        if let Some(check) = loader.blank_check {
++                            init(work, 3)?;
++                            call(work, check, [s.start, s.size, u32::from(loader.erased)], loader.erase_ms)?;
++                            finish(work, 3)?;
++                        }
++                    } else if mapped_read(work, s)?.iter().any(|&b| b != loader.erased) {
+                         return Err("Debug erase failed verification".into());
+                     }
+                     init(work, 2)?;
+--- a/third_party/probex-backend/crates/probex-cortex/src/displace.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/displace.rs
+@@ -126,7 +126,7 @@
+         use crate::cortex_flash as flash;
+         use probex_step::thumb_step::{Core, FlashStep, FlashView, Stop, V8Profile};
+         let id = j.identity[0];
+-        let Some(g) = flash::generic(id) else {
++        let Some(mut g) = flash::generic(id) else {
+             return Ok(None);
+         };
+         if self.ap != g.ap
+@@ -148,6 +148,9 @@
+         let instruction = u16::from_le_bytes([page[off], page[off + 1]]);
+         let dhcsr = self.word(DHCSR)?;
+         let dfsr = self.word(DFSR)?;
++        // Use the same live S_SDE as probe_step. FlashStep still checks
++        // the current DSCSR domain and the v8-M security feature register.
++        g.secure = flash::halt_is_secure(&g, dhcsr);
+         if dhcsr & 0x027f_0007 != 0x30003 | (u32::from(g.secure) << 20) || dfsr != 2 {
+             return Ok(None);
+         }
+--- a/third_party/probex-backend/crates/probex-cortex/src/flm.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/flm.rs
+@@ -22,8 +22,19 @@
+ // The code and the four-byte return trap share a 32-bit target RAM range.
+ const MAX_CODE: usize = (u32::MAX as usize - 4) & !3;
+ 
++// The SDK ROM API takes a relocated flash_config_t pointer. Its ABI is
++// distinct from the CMSIS BlankCheck(address, size, erased_value) entry.
++#[derive(Clone, Copy, Debug)]
++pub struct FlashApi {
++    pub instance: u32,
++    pub verify_erase: u32,
++    pub read: u32,
++}
++
+ #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+ pub struct Loader {
++    #[serde(skip)]
++    pub flash_api: Option<FlashApi>,
+     #[serde(skip)]
+     pub session: Option<BusSession>,
+     pub name: String,
+@@ -134,6 +145,7 @@
+         if !code_align.is_power_of_two() || code_align > u64::from(u32::MAX) {
+             return Err("Invalid CMSIS PrgCode alignment".into());
+         }
++        let instance_section = zero.as_ref().map(ObjectSection::index);
+         let static_offset = data.as_ref().map_or(text_len, ObjectSection::address);
+         let mut code = Vec::new();
+         for section in [Some(text), data, zero].into_iter().flatten() {
+@@ -224,7 +236,29 @@
+             return Err("FlashDevice sector table is missing its terminator".into());
+         }
+         let timeout = |ms: u32, default| if ms == 0 { default } else { ms };
++        // Identify the SDK interface from the linked loader, never the target
++        // name. Require its typed instance in the relocated PrgData BSS.
++        let flash_api = (|| {
++            let section = instance_section?;
++            let mut instances = file.symbols().filter(|s|
++                s.name() == Ok("flashInstance") && s.section_index() == Some(section)
++                && s.kind() == object::SymbolKind::Data && s.size() != 0);
++            let cfg = instances.next()?;
++            if instances.next().is_some() || cfg.address() % 4 != 0
++                || cfg.address().checked_add(cfg.size())? > code.len() as u64 {
++                return None;
++            }
++            for name in ["FLASH_Init", "FLASH_Erase", "FLASH_Program", "FLASH_VerifyProgram"] {
++                entry(name).ok()??;
++            }
++            Some(FlashApi {
++                instance: cfg.address() as u32,
++                verify_erase: entry("FLASH_VerifyErase").ok()??,
++                read: entry("FLASH_Read").ok()??,
++            })
++        })();
+         let loader = Self {
++            flash_api,
+             name,
+             flash,
+             page,
+@@ -273,6 +307,7 @@
+             erase_sector: 0x48,
+             program_page: 0x58,
+             verify: None,
++            flash_api: None,
+             blank_check: None,
+             check_range: None,
+             external_flash: false,
+--- a/third_party/probex-backend/crates/probex-cortex/src/catalog.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/catalog.rs
+@@ -2608,6 +2608,7 @@
+                 header: *header,
+             }),
+             external_flash: false,
++            flash_api: None,
+             blank_check: None,
+             check_range: None,
+         })
+--- a/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
+@@ -2816,6 +2816,16 @@
+         next: Option<(u32, &[u8])>,
+     ) -> Result<u32, String> {
+         let code = layout.code + 4;
++        let mut r3 = 0;
++        let mut args = args;
++        if let Some(api) = loader.flash_api {
++            if entry == api.verify_erase {
++                args = [code + api.instance, args[0], args[1]];
++            } else if entry == api.read {
++                r3 = args[1];
++                args = [code + api.instance, args[0], args[2]];
++            }
++        }
+         self.write(DFSR, &0x1fu32.to_le_bytes())?;
+         self.regs(&[
+             // Mask ordinary interrupts while using the loader stack. PSoC 6
+@@ -2824,7 +2834,7 @@
+             Reg::Write(0, args[0]),
+             Reg::Write(1, args[1]),
+             Reg::Write(2, args[2]),
+-            Reg::Write(3, 0),
++            Reg::Write(3, r3),
+             Reg::Write(9, code + loader.static_offset),
+             // Install the main stack explicitly, including the stack needed
+             // by the PSoC 6 ROM service when it takes an NMI.
+@@ -6124,6 +6134,7 @@
+             erase_sector: 0,
+             program_page: 0,
+             verify: None,
++            flash_api: None,
+             blank_check: None,
+             check_range: None,
+             external_flash: false,
+@@ -6299,6 +6310,7 @@
+             erase_sector: 0x30,
+             program_page: 0x40,
+             verify: None,
++            flash_api: None,
+             blank_check: None,
+             check_range: None,
+             external_flash: false,
+@@ -6349,6 +6361,7 @@
+             erase_sector: 0,
+             program_page: 0,
+             verify: None,
++            flash_api: None,
+             blank_check: None,
+             check_range: None,
+             external_flash: false,
+--- a/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
+@@ -510,7 +510,7 @@
+                     // uninitialised ECC. Only the FLM can check blank memory.
+                     // Keep the full post-UnInit comparison before restoring PC.
+                     if generic && !xip {
+-                        if let Some(check) = loader.blank_check {
++                        if let Some(check) = loader.blank_check.or_else(|| loader.flash_api.map(|api| api.verify_erase)) {
+                             init(work, 3)?;
+                             call(work, check, [s.start, s.size, u32::from(loader.erased)], loader.erase_ms)?;
+                             finish(work, 3)?;
+@@ -538,7 +538,34 @@
+                         )?;
+                     }
+                     finish(work, 2)?;
+-                    if mapped_read(work, s)? != part.bytes {
++                    if let Some(api) = loader.flash_api.filter(|_| generic && !xip) {
++                        // A mapped cache line can still contain BKPT. Read
++                        // programmed pages through the controller, and never
++                        // fetch unprogrammed ECC words via the debug port.
++                        init(work, 3)?;
++                        let mut blank_start = None;
++                        let check_blank = |arm: &mut Self, start, end| {
++                            let check = loader.blank_check.unwrap_or(api.verify_erase);
++                            call(arm, check, [start, end - start, u32::from(loader.erased)], loader.erase_ms)
++                        };
++                        for (address, bytes) in page_chunks(loader, s, &part.bytes) {
++                            if bytes.iter().all(|&b| b == loader.erased) {
++                                blank_start.get_or_insert(address);
++                                continue;
++                            }
++                            if let Some(start) = blank_start.take() {
++                                check_blank(work, start, address)?;
++                            }
++                            call(work, api.read, [address, bytes.len() as u32, layout.buffer], loader.program_ms)?;
++                            if work.read(layout.buffer, bytes.len())? != bytes {
++                                return Err(format!("FLM controller readback mismatch at {address:#010x}"));
++                            }
++                        }
++                        if let Some(start) = blank_start {
++                            check_blank(work, start, s.end() as u32)?;
++                        }
++                        finish(work, 3)?;
++                    } else if mapped_read(work, s)? != part.bytes {
+                         return Err("Debug sector verification failed".into());
+                     }
+                 }

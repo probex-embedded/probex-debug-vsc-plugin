@@ -1,0 +1,106 @@
+
+There are no discarded input sections
+
+Memory Configuration
+
+Name             Origin             Length             Attributes
+CODE             0x00030000         0x00000600         xr
+DATA             0x00210000         0x00000600         rw
+*default*        0x00000000         0xffffffff
+
+Linker script and memory map
+
+
+.text           0x00030000      0x168
+ *(.text._start)
+ .text._start   0x00030000      0x166 hpm5151.o
+                0x00030000                _start
+ *(.text .text.*)
+ .text          0x00030166        0x0 hpm5151.o
+ FILL mask 0x0100
+                0x00030168                        . = ALIGN (0x4)
+ *fill*         0x00030166        0x2 0100
+
+.data           0x00210000      0x340
+ *(.counter)
+ .counter       0x00210000        0x4 hpm5151.o
+                0x00210000                counter
+ *(.checksum)
+ .checksum      0x00210004        0x4 hpm5151.o
+                0x00210004                checksum
+ *(.triangle)
+ .triangle      0x00210008        0x4 hpm5151.o
+                0x00210008                triangle
+ *(.square)
+ .square        0x0021000c        0x4 hpm5151.o
+                0x0021000c                square
+                0x00000020                        . = 0x20
+ *fill*         0x00210010       0x10 
+ *(.rtt)
+ .rtt           0x00210020       0x48 hpm5151.o
+                0x00210020                _SEGGER_RTT
+                0x00000080                        . = 0x80
+ *fill*         0x00210068       0x18 
+ *(.up)
+ .up            0x00210080      0x200 hpm5151.o
+ *(.down)
+ .down          0x00210280       0x80 hpm5151.o
+ *(.data .data.* .rodata .rodata.* .srodata.*)
+ .data          0x00210300        0x4 hpm5151.o
+ .rodata.str1.4
+                0x00210304       0x1d hpm5151.o
+ *fill*         0x00210321        0x3 
+ .rodata        0x00210324       0x19 hpm5151.o
+                0x00210340                        . = ALIGN (0x4)
+ *fill*         0x0021033d        0x3 
+
+.bss            0x00210340        0x0
+ *(.bss .bss.* .sbss .sbss.* COMMON)
+ .bss           0x00210340        0x0 hpm5151.o
+                0x00000001                        ASSERT ((_start == ORIGIN (CODE)), Unexpected entry address)
+                0x00000001                        ASSERT (((counter == ORIGIN (DATA)) && (checksum == (ORIGIN (DATA) + 0x4))), Unexpected variable layout)
+                0x00000001                        ASSERT (((triangle == 0x210008) && (square == 0x21000c)), Unexpected signal layout)
+                0x00000001                        ASSERT ((_SEGGER_RTT == 0x210020), Unexpected RTT control block)
+                0x00000001                        ASSERT ((SIZEOF (.bss) == 0x0), No runtime BSS initialization)
+LOAD hpm5151.o
+OUTPUT(hpm5151.elf elf32-littleriscv)
+
+.debug_info     0x00000000      0x3af
+ .debug_info    0x00000000      0x3af hpm5151.o
+
+.debug_abbrev   0x00000000      0x180
+ .debug_abbrev  0x00000000      0x180 hpm5151.o
+
+.debug_loc      0x00000000      0x23a
+ .debug_loc     0x00000000      0x23a hpm5151.o
+
+.debug_aranges  0x00000000       0x20
+ .debug_aranges
+                0x00000000       0x20 hpm5151.o
+
+.debug_ranges   0x00000000       0x10
+ .debug_ranges  0x00000000       0x10 hpm5151.o
+
+.debug_line     0x00000000      0x382
+ .debug_line    0x00000000      0x382 hpm5151.o
+
+.debug_str      0x00000000      0x218
+ .debug_str     0x00000000      0x218 hpm5151.o
+                                0x256 (size before relaxing)
+
+.comment        0x00000000       0x33
+ .comment       0x00000000       0x33 hpm5151.o
+                                 0x34 (size before relaxing)
+
+.note.GNU-stack
+                0x00000000        0x0
+ .note.GNU-stack
+                0x00000000        0x0 hpm5151.o
+
+.riscv.attributes
+                0x00000000       0x5b
+ .riscv.attributes
+                0x00000000       0x5b hpm5151.o
+
+.debug_frame    0x00000000       0x20
+ .debug_frame   0x00000000       0x20 hpm5151.o

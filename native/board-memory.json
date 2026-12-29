@@ -1,0 +1,44 @@
+{
+  "hpm6300evk": {
+    "chip": "HPM6360",
+    "name": "SDRAM",
+    "start": "0x40000000",
+    "end": "0x42000000"
+  },
+  "hpm6750evk": {
+    "chip": "HPM6750",
+    "name": "SDRAM",
+    "start": "0x40000000",
+    "end": "0x42000000"
+  },
+  "hpm6750evk2": {
+    "chip": "HPM6750",
+    "name": "SDRAM",
+    "start": "0x40000000",
+    "end": "0x42000000"
+  },
+  "hpm6750evkmini": {
+    "chip": "HPM6750",
+    "name": "SDRAM",
+    "start": "0x40000000",
+    "end": "0x41000000"
+  },
+  "hpm6800evk": {
+    "chip": "HPM6880",
+    "name": "SDRAM",
+    "start": "0x40000000",
+    "end": "0x50000000"
+  },
+  "hpm6e00evk": {
+    "chip": "HPM6E80",
+    "name": "SDRAM",
+    "start": "0x40000000",
+    "end": "0x42000000"
+  },
+  "hpm6p00evk": {
+    "chip": "HPM6P81",
+    "name": "SDRAM",
+    "start": "0x40000000",
+    "end": "0x42000000"
+  }
+}

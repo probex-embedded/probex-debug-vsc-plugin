@@ -1,0 +1,128 @@
+--- a/debug_image.rs
++++ b/debug_image.rs
+@@ -54,6 +54,7 @@
+ }
+ #[derive(Default)]
+ pub struct Image {
++    pub(crate) instruction_starts: Vec<u32>,
+     pub(crate) noncacheable: Vec<(u32, u32)>,
+     id: u64,
+     arm: bool,
+@@ -770,13 +771,27 @@
+                             },
+                         }
+                     };
+-                    if name.is_empty() {
+-                        name = if kind == "pointer" {
+-                            "void *"
+-                        } else {
+-                            "<anonymous>"
++                    if kind == "pointer" {
++                        // Keep the pointee through typedef and cv qualifiers for -> and indexing.
++                        let mut key = d.ty;
++                        let mut stars = 1;
++                        let mut base = "void";
++                        for _ in 0..32 {
++                            let Some(p) = key.and_then(|k| dies.get(&k)) else { break };
++                            if p.tag == DW_TAG_pointer_type {
++                                stars += 1;
++                            } else if !p.name.is_empty() {
++                                base = &p.name;
++                                break;
++                            } else if !matches!(p.tag, DW_TAG_const_type | DW_TAG_volatile_type
++                                                | DW_TAG_restrict_type | DW_TAG_typedef) {
++                                break;
++                            }
++                            key = p.ty;
+                         }
+-                        .into()
++                        name = format!("{base} {}", "*".repeat(stars));
++                    } else if name.is_empty() {
++                        name = "<anonymous>".into();
+                     }
+                     return (name, d.size.saturating_mul(mult), kind, Some(d));
+                 }
+@@ -893,6 +908,7 @@
+     function_name: String,
+     address: u32,
+     sp: u32,
++    cfa: Option<u32>,
+     source_file: Option<String>,
+     source_line: Option<u32>,
+     #[serde(skip_serializing_if = "Vec::is_empty")]
+@@ -1276,6 +1292,9 @@
+     fn call_site(&self, ra: u32) -> Option<u32> {
+         [4, 2].into_iter().find_map(|size| {
+             let pc = ra.checked_sub(size)?;
++            // ra-4 can be the upper halfword of an unrelated 32-bit
++            // instruction followed by a compressed call at ra-2.
++            self.instruction_starts.binary_search(&pc).ok()?;
+             (self.instruction(pc) == Some((size, true))).then_some(pc)
+         })
+     }
+@@ -1492,6 +1511,7 @@
+                 function_name: name,
+                 address: addr,
+                 sp: top,
++                cfa: None,
+                 source_file: loc.map(|(i, _)| {
+                     self.files[i]
+                         .rsplit('/')
+@@ -1545,6 +1565,7 @@
+                 &known
+             };
+             if let Some(frame) = frames.last_mut() {
++                frame.cfa = frame_base;
+                 (frame.locals, frame.unavailable_locals, frame.objects) = self.frame_locals(
+                     &frame.function_name,
+                     addr,
+--- a/debug_eval.rs
++++ b/debug_eval.rs
+@@ -353,23 +353,33 @@
+         if s.trim_start_matches('$').eq_ignore_ascii_case("hit") {
+             return Ok(Val::number(self.ctx.hits as f64));
+         }
++        // Bare ABI aliases can be shadowed by C locals. $a0 always selects the register.
++        if let Some(local) = self.ctx.stop.and_then(|stop| stop.local(s)) {
++            let ty = local["typeName"].as_str().unwrap_or_default();
++            let scalar = match local["scalarKind"].as_str() {
++                Some("int") => "int",
++                Some("float") => "float",
++                _ => ty,
++            };
++            let mut v = Val::raw(
++                local["raw"].as_u64().ok_or("Local unavailable")? as u32,
++                scalar,
++                local["byteSize"].as_u64().unwrap_or(4) as u32,
++            );
++            v.ty = ty.into();
++            if let Some(high) = local["bitsHigh"].as_u64() {
++                v.n = f64::from_bits((high << 32) | local["raw"].as_u64().unwrap_or(0));
++                v.ty = "double".into();
++            }
++            v.addr = local["address"].as_u64().map(|a| a as u32);
++            return Ok(v);
++        }
+-        if let Some(reg) = register(s) {
++        let reg = self.ctx.image.map_or_else(|| register(s),
++            |image| image.expression_register(s, register));
++        if let Some(reg) = reg {
+             return Ok(Val::number(
+                 *self.ctx.regs.get(reg).ok_or("Unavailable register")? as f64,
+             ));
+-        }
+-        if let Some(local) = self.ctx.stop.and_then(|stop| stop.local(s)) {
+-            let mut v = Val::raw(
+-                local["raw"].as_u64().ok_or("Local unavailable")? as u32,
+-                local["typeName"].as_str().unwrap_or_default(),
+-                local["byteSize"].as_u64().unwrap_or(4) as u32,
+-            );
+-            if let Some(high) = local["bitsHigh"].as_u64() {
+-                v.n = f64::from_bits((high << 32) | local["raw"].as_u64().unwrap_or(0));
+-                v.ty = "double".into();
+-            }
+-            v.addr = local["address"].as_u64().map(|a| a as u32);
+-            return Ok(v);
+         }
+         let (addr, ty, size) = self
+             .ctx

@@ -1,0 +1,180 @@
+--- a/third_party/probex-backend/crates/probex-cortex/src/debug_context.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/debug_context.rs
+@@ -80,8 +80,13 @@
+ 
+ impl Core {
+     pub(super) fn faulted(self, arm: &mut Arm<'_>) -> Result<bool, String> {
+-        Ok(!matches!(self, Self::M0 | Self::M0Plus | Self::M23)
+-            && (arm.word(0xe000ed28)? != 0 || arm.word(0xe000ed2c)? != 0))
++        if matches!(self, Self::M0 | Self::M0Plus | Self::M23) {
++            return Ok(false);
++        }
++        if arm.dfp_ports.apv2.is_some() {
++            return Ok(arm.patch_words(&[0xe000ed28, 0xe000ed2c])? != [0, 0]);
++        }
++        Ok(arm.word(0xe000ed28)? != 0 || arm.word(0xe000ed2c)? != 0)
+     }
+ }
+ 
+@@ -262,11 +267,14 @@
+         } else {
+             0x9efff1ff
+         };
+-        if !self.patch_halt(reset)?
+-            || !core.matches(self.word(0xe000ed00)?)
+-            || self.word(0xe000ed04)? & icsr_mask != 0
++        if !self.patch_halt(reset)? {
++            return Err("Lost halt before core snapshot".into());
++        }
++        let scb = self.patch_words(&[0xe000ed00, 0xe000ed04, 0xe000edfc])?;
++        if !core.matches(scb[0])
++            || scb[1] & icsr_mask != 0
+             || core.faulted(self)?
+-            || self.word(0xe000edfc)? & (1 << 24) != 0
++            || scb[2] & (1 << 24) != 0
+             || core != Core::M0
+                 && self.word(0xe000ed90)? & 0xff00 != 0
+                 && self.word(0xe000ed94)? & 1 != 0
+@@ -454,7 +462,7 @@
+ 
+         Ok(())
+     }
+-    // Only the FLM buffer and the saved work RAM use this path. Both callers
++    // Only FLM code, its buffer and saved work RAM use this path. Callers
+     // own a halted workspace and verify the complete contents after the write.
+     pub(super) fn write_debug_ram(&mut self, address: u32, bytes: &[u8]) -> Result<(), String> {
+         let ApPort::V2(base) = self.ap_port() else {
+--- a/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/debug_patch.rs
+@@ -248,6 +248,8 @@
+                 }
+                 let base = p.uid_base();
+                 Ok(uid == [arm.word(base)?, arm.word(base + 4)?, arm.word(base + 8)?])
++            } else if arm.dfp_ports.apv2.is_some() {
++                Ok(arm.patch_words(&[0xe000ed00, 0xe000ed14, 0xe000ed0c])? == uid)
+             } else {
+                 Ok(arm.word(0xe000ed00)? == uid[0]
+                     && arm.word(0xe000ed14)? == uid[1]
+@@ -391,7 +393,13 @@
+                 Ok(())
+             },
+             |work, reset| {
+-                let code = work.upload_loader(loader, layout)?;
++                let code = if work.dfp_ports.apv2.is_some() {
++                    let code = Self::loader_image(loader);
++                    work.write_debug_ram(layout.code, &code)?;
++                    code
++                } else {
++                    work.upload_loader(loader, layout)?
++                };
+                 if work.read(layout.code, code.len())? != code {
+                     return Err("FLM upload mismatch".into());
+                 }
+--- a/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
+@@ -2420,6 +2420,47 @@
+         Ok(bytes)
+     }
+ 
++    fn apv2_batch_limit(&self, caps: ArmDfpCapabilities) -> usize {
++        // Bound each batch by the full extended operation's deadline reservation.
++        let worst_case_clocks = if matches!(self.link, ArmLink::Jtag { .. }) {
++            // Worst case for a 64-bit IR chain with 15 BYPASS bits.
++            30 * (2 * (64 + 7) + 9 * (35 + 15 + 9))
++        } else {
++            31 * 512
++        };
++        let max_by_time = (u64::from(caps.max_batch_us) * u64::from(self.clock))
++            / (worst_case_clocks * 1_000_000u64);
++        usize::from(caps.max_operations).min(max_by_time.max(1) as usize)
++    }
++
++    // Ordered SCB samples within one probe step. Keep repeated addresses
++    // (including read-to-clear status) and never retry a partial batch.
++    #[cfg(feature = "bundled-catalog")]
++    pub(crate) fn patch_words(&mut self, addresses: &[u32]) -> Result<Vec<u32>, String> {
++        let Some(ap) = self.dfp_ports.apv2 else {
++            return addresses.iter().map(|&a| self.word(a)).collect();
++        };
++        self.require_dap()?;
++        let caps = self.dfp_capabilities()?;
++        let mut words = Vec::with_capacity(addresses.len());
++        for group in addresses.chunks(self.apv2_batch_limit(caps).max(1)) {
++            let ops: Vec<_> = group.iter().map(|&address| ArmDapBatchOp::ExtendedMemAp {
++                architecture: 6,
++                ap,
++                width: 32,
++                read: true,
++                address: u64::from(address),
++                value: 0,
++            }).collect();
++            let items = self.dfp_batch(&ops)?;
++            if items.len() != group.len() {
++                return Err("Incomplete debug register sample".into());
++            }
++            words.extend(items.iter().map(|item| item.value as u32));
++        }
++        Ok(words)
++    }
++
+     fn core_apv2_transfer(
+         &mut self,
+         ap: u64,
+@@ -2457,16 +2498,7 @@
+                 return Ok(());
+             }
+         }
+-        // Bound each batch by the full extended operation's deadline reservation.
+-        let worst_case_clocks = if matches!(self.link, ArmLink::Jtag { .. }) {
+-            // Worst case for a 64-bit IR chain with 15 BYPASS bits.
+-            30 * (2 * (64 + 7) + 9 * (35 + 15 + 9))
+-        } else {
+-            31 * 512
+-        };
+-        let max_by_time = (u64::from(caps.max_batch_us) * u64::from(self.clock))
+-            / (worst_case_clocks * 1_000_000u64);
+-        let limit = usize::from(caps.max_operations).min(max_by_time.max(1) as usize);
++        let limit = self.apv2_batch_limit(caps);
+         let mut offset = 0;
+         while offset < bytes.len() {
+             let start = offset;
+@@ -3047,6 +3079,12 @@
+     }
+ 
+     fn upload_loader(&mut self, loader: &Loader, layout: &Layout) -> Result<Vec<u8>, String> {
++        let code = Self::loader_image(loader);
++        self.write_loader_ram(layout.code, &code)?;
++        Ok(code)
++    }
++
++    fn loader_image(loader: &Loader) -> Vec<u8> {
+         let mut code = if let Some(pinned) = loader.pinned {
+             pinned.header.to_vec()
+         } else if loader.fixed.is_some() {
+@@ -3055,8 +3093,7 @@
+             vec![0, 0xbe, 0xfd, 0xe7]
+         };
+         code.extend_from_slice(&loader.code);
+-        self.write_loader_ram(layout.code, &code)?;
+-        Ok(code)
++        code
+     }
+ 
+     fn stm32f1_error_detail(
+--- a/third_party/probex-backend/crates/probex-cortex/src/cortex_patch.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/cortex_patch.rs
+@@ -260,8 +260,12 @@
+             if step.identity.is_some() {
+                 return Ok(values[..11].try_into().unwrap());
+             }
+-            for a in step.reads {
+-                values.push(arm.word(a)?);
++            if id >> 30 == 1 && step.reads.len() > 1 {
++                values.extend(arm.patch_words(&step.reads)?);
++            } else {
++                for a in step.reads {
++                    values.push(arm.word(a)?);
++                }
+             }
+         }
+     };

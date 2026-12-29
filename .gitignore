@@ -1,0 +1,34 @@
+/outputs/
+/node_modules/
+__pycache__/
+*.pyc
+
+# Unit tests
+/tests/
+
+# HIL / hardware verification scripts and test firmware sources
+/scripts/hil-*.cjs
+/scripts/hil-tool/
+/scripts/lm-fixture/
+/scripts/mixed-hil/
+/scripts/monitor-ram/
+/scripts/cortex-ram/
+/scripts/step-rtos/
+/scripts/check-*.cjs
+/scripts/check-*.py
+!/scripts/check-vsix.py
+/scripts/desktop-*.cjs
+/scripts/DESKTOP.md
+/scripts/build-integration-review.py
+/scripts/sdk-layouts.cjs
+/scripts/rv-placement-test.rs
+
+# Historical test screenshots, logs, and internal review evidence
+/docs/hpm5100evk/
+/docs/hpm5151-hil/
+/docs/hpm5151-running/
+/docs/hpm5151-v05/
+/docs/hpm5151-v06/
+/docs/native-v02/
+/docs/integration-review/
+/docs/portability/dev-*/

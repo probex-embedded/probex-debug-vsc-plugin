@@ -1,0 +1,7 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    { "name": "ProbeX · 仅附加", "type": "probex", "request": "attach" },
+    { "name": "ProbeX · 下载并调试", "type": "probex", "request": "launch" }
+  ]
+}

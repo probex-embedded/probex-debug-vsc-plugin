@@ -1,0 +1,257 @@
+{
+  "revision": "62c710bffccf2d34b78a803eb5235b73a6231c05",
+  "devices": {
+    "HPM5151": {
+      "source": "soc/HPM5100/HPM5151/HPM5151_svd.xml",
+      "sha256": "7194e3be5cc0c40ce5b6edafc50d11c481c7b4ee936c74b37645dbe32fe59f37",
+      "peripherals": 63,
+      "registers": 7264,
+      "file": "HPM5151.json.br"
+    },
+    "HPM5301": {
+      "source": "soc/HPM5300/HPM5301/HPM5301_svd.xml",
+      "sha256": "b67dcd88732e4be067ccfbf6205deece53419ad097762f70903ef88a0e851111",
+      "peripherals": 47,
+      "registers": 5630,
+      "file": "HPM5301.json.br"
+    },
+    "HPM5321": {
+      "source": "soc/HPM5300/HPM5321/HPM5321_svd.xml",
+      "sha256": "6e52dbb5723fed73dfd868d6fd964ad67eeadde669dc78342f2e9a5866480880",
+      "peripherals": 65,
+      "registers": 6363,
+      "file": "HPM5321.json.br"
+    },
+    "HPM5331": {
+      "source": "soc/HPM5300/HPM5331/HPM5331_svd.xml",
+      "sha256": "6f4ff0a962b7c72a4bf36b721d0fe9a31f89fcd00cc41ffcce940248ae1f0acc",
+      "peripherals": 71,
+      "registers": 7419,
+      "file": "HPM5331.json.br"
+    },
+    "HPM5361": {
+      "source": "soc/HPM5300/HPM5361/HPM5361_svd.xml",
+      "sha256": "d6f4993fa9128d2c1ef0469c15914868e7ba1c859f3b4f7011356aa62eb8c0ac",
+      "peripherals": 79,
+      "registers": 7771,
+      "file": "HPM5361.json.br"
+    },
+    "HPM5E11": {
+      "source": "soc/HPM5E00/HPM5E11/HPM5E11_svd.xml",
+      "sha256": "680a51266e760e2549f87271f98a44c2bf40cf2720028d0a3fdf611eae709540",
+      "peripherals": 71,
+      "registers": 7581,
+      "file": "HPM5E11.json.br"
+    },
+    "HPM5E31": {
+      "source": "soc/HPM5E00/HPM5E31/HPM5E31_svd.xml",
+      "sha256": "cc5df3b8276b1abe914eea1f895e268255c7ff82725b9354ab88192be67cd287",
+      "peripherals": 77,
+      "registers": 8389,
+      "file": "HPM5E31.json.br"
+    },
+    "HPM6220": {
+      "source": "soc/HPM6200/HPM6220/HPM6220_svd.xml",
+      "sha256": "e491691acedd43dcb7ae0ea760ee5d516b30f104d54cba31c4c9dd88b17b0792",
+      "peripherals": 84,
+      "registers": 9302,
+      "file": "HPM6220.json.br"
+    },
+    "HPM6240": {
+      "source": "soc/HPM6200/HPM6240/HPM6240_svd.xml",
+      "sha256": "de8e419e5a1860cfd5ccd15528956c214712dd7c08d3ce912590deca11b58d03",
+      "peripherals": 105,
+      "registers": 12769,
+      "file": "HPM6240.json.br"
+    },
+    "HPM6260": {
+      "source": "soc/HPM6200/HPM6260/HPM6260_svd.xml",
+      "sha256": "262fbaf9271414492ad06b71482bc1a59e2b7414557e2a1cc81809788c08570e",
+      "peripherals": 105,
+      "registers": 12769,
+      "file": "HPM6260.json.br"
+    },
+    "HPM6264": {
+      "source": "soc/HPM6200/HPM6264/HPM6264_svd.xml",
+      "sha256": "3ca35de09c00c426a7a29036e734d5f6bb9f85ba1bca7111965fa67b9d903d26",
+      "peripherals": 105,
+      "registers": 12769,
+      "file": "HPM6264.json.br"
+    },
+    "HPM6280": {
+      "source": "soc/HPM6200/HPM6280/HPM6280_svd.xml",
+      "sha256": "1b11cfd58fc5e6161bb36bf56368738d63d96db2164f4694e16144c47c7b09c2",
+      "peripherals": 105,
+      "registers": 12769,
+      "file": "HPM6280.json.br"
+    },
+    "HPM6284": {
+      "source": "soc/HPM6200/HPM6284/HPM6284_svd.xml",
+      "sha256": "fa0a3c6e61bd678b9c31e3a254abf3e6f354905b76dbe890b8cb71bd532eec20",
+      "peripherals": 105,
+      "registers": 12769,
+      "file": "HPM6284.json.br"
+    },
+    "HPM6320": {
+      "source": "soc/HPM6300/HPM6320/HPM6320_svd.xml",
+      "sha256": "2087f912915683bdd7cb8729b51cedb976861ea3594db70f20e09a554c0ce8af",
+      "peripherals": 76,
+      "registers": 7958,
+      "file": "HPM6320.json.br"
+    },
+    "HPM6340": {
+      "source": "soc/HPM6300/HPM6340/HPM6340_svd.xml",
+      "sha256": "0aac94e26e62ba484dd8064194fe521ddd10254819c72c65fb4f87393f1bf5e8",
+      "peripherals": 90,
+      "registers": 8484,
+      "file": "HPM6340.json.br"
+    },
+    "HPM6350": {
+      "source": "soc/HPM6300/HPM6350/HPM6350_svd.xml",
+      "sha256": "cd521fa294f3790f6cb2bb1055780bf85104ba2e5745c0fff670657186f63fa8",
+      "peripherals": 92,
+      "registers": 8616,
+      "file": "HPM6350.json.br"
+    },
+    "HPM6360": {
+      "source": "soc/HPM6300/HPM6360/HPM6360_svd.xml",
+      "sha256": "63e07b5ee2fbf647349c00548f92b984737d5a0a59788952de9423a0beef073c",
+      "peripherals": 92,
+      "registers": 8616,
+      "file": "HPM6360.json.br"
+    },
+    "HPM6364": {
+      "source": "soc/HPM6300/HPM6364/HPM6364_svd.xml",
+      "sha256": "fb6a528ddc54466f7b7565f2f0d08f69d4c717043bbb227d831ec56727b14173",
+      "peripherals": 92,
+      "registers": 8616,
+      "file": "HPM6364.json.br"
+    },
+    "HPM6430": {
+      "source": "soc/HPM6700/HPM6430/HPM6430_svd.xml",
+      "sha256": "00cc052515f3a8c9c1238e3b3a208419fb073faafe94c4b3444889fdfc023cb2",
+      "peripherals": 126,
+      "registers": 11010,
+      "file": "HPM6430.json.br"
+    },
+    "HPM6450": {
+      "source": "soc/HPM6700/HPM6450/HPM6450_svd.xml",
+      "sha256": "a2de2d6d74bf2c9afe024a432abe604e01e4f4bd135265a5adc3432d314e1d89",
+      "peripherals": 130,
+      "registers": 11258,
+      "file": "HPM6450.json.br"
+    },
+    "HPM6454": {
+      "source": "soc/HPM6700/HPM6454/HPM6454_svd.xml",
+      "sha256": "6fbc15e7374d4cd7a13a1efe845a74e859404e1a6a53b8967a900424951cbb2b",
+      "peripherals": 130,
+      "registers": 11258,
+      "file": "HPM6454.json.br"
+    },
+    "HPM6730": {
+      "source": "soc/HPM6700/HPM6730/HPM6730_svd.xml",
+      "sha256": "5c6495f1693f8ec9088a659bf3aba57a5b1f03c31e4ab904d6cd7a3085813576",
+      "peripherals": 126,
+      "registers": 11010,
+      "file": "HPM6730.json.br"
+    },
+    "HPM6750": {
+      "source": "soc/HPM6700/HPM6750/HPM6750_svd.xml",
+      "sha256": "87be1966d4eb3958fb63ca4b59db46cab12a902cf60deb70f7ec696e6231b270",
+      "peripherals": 130,
+      "registers": 11258,
+      "file": "HPM6750.json.br"
+    },
+    "HPM6754": {
+      "source": "soc/HPM6700/HPM6754/HPM6754_svd.xml",
+      "sha256": "9c23f9c5529fdc8bd7970f0df987fe7484c7cd531096bf5a136afd632750bc58",
+      "peripherals": 130,
+      "registers": 11258,
+      "file": "HPM6754.json.br"
+    },
+    "HPM6830": {
+      "source": "soc/HPM6800/HPM6830/HPM6830_svd.xml",
+      "sha256": "1afa07ab969bf83db35341f177e85a935867adb5094157f5707d3f5d056a3ba2",
+      "peripherals": 98,
+      "registers": 15112,
+      "file": "HPM6830.json.br"
+    },
+    "HPM6850": {
+      "source": "soc/HPM6800/HPM6850/HPM6850_svd.xml",
+      "sha256": "f3fdf2bb304693077b34513961c6b983051a5f51c80157580753bd82a76b0d3f",
+      "peripherals": 117,
+      "registers": 16399,
+      "file": "HPM6850.json.br"
+    },
+    "HPM6880": {
+      "source": "soc/HPM6800/HPM6880/HPM6880_svd.xml",
+      "sha256": "397d43a86cce420c186dd32f51c41c27f4ff5f097afaaf56c63fd3bbefe62afe",
+      "peripherals": 118,
+      "registers": 16416,
+      "file": "HPM6880.json.br"
+    },
+    "HPM6E50": {
+      "source": "soc/HPM6E00/HPM6E50/HPM6E50_svd.xml",
+      "sha256": "fcc8245c1f389a61c0aae181676e36b723b2a457ff874a1db6b5ae7250596e1a",
+      "peripherals": 109,
+      "registers": 12872,
+      "file": "HPM6E50.json.br"
+    },
+    "HPM6E60": {
+      "source": "soc/HPM6E00/HPM6E60/HPM6E60_svd.xml",
+      "sha256": "253b7e8f6bfa125ac3af25cd06fea2fecffc2b3090fcd011ecc0e10ede0e740c",
+      "peripherals": 147,
+      "registers": 14478,
+      "file": "HPM6E60.json.br"
+    },
+    "HPM6E70": {
+      "source": "soc/HPM6E00/HPM6E70/HPM6E70_svd.xml",
+      "sha256": "e7a1336814326a2d36353ff3e366e8c71d4a65dd02b310739a973ed087372463",
+      "peripherals": 147,
+      "registers": 14478,
+      "file": "HPM6E70.json.br"
+    },
+    "HPM6E80": {
+      "source": "soc/HPM6E00/HPM6E80/HPM6E80_svd.xml",
+      "sha256": "c5b812a6d4d486df720f8bcff8bbfe6768a3db635e4259b886f9e206f12e08c1",
+      "peripherals": 148,
+      "registers": 18450,
+      "file": "HPM6E80.json.br"
+    },
+    "HPM6E84": {
+      "source": "soc/HPM6E00/HPM6E84/HPM6E84_svd.xml",
+      "sha256": "443f68c49a477f7ebc76aadad9556986c32cd589617e642f055a29c9a5346955",
+      "peripherals": 148,
+      "registers": 18450,
+      "file": "HPM6E84.json.br"
+    },
+    "HPM6E8Y": {
+      "source": "soc/HPM6E00/HPM6E8Y/HPM6E8Y_svd.xml",
+      "sha256": "601435e059c23f86cff21684917f99aba101772bea9a22d2537687d76d412817",
+      "peripherals": 148,
+      "registers": 18450,
+      "file": "HPM6E8Y.json.br"
+    },
+    "HPM6P31": {
+      "source": "soc/HPM6P00/HPM6P31/HPM6P31_svd.xml",
+      "sha256": "08934dd40b7dd38d6a047b7631db9794829e38aa6cb6e27954dda65db56878e3",
+      "peripherals": 71,
+      "registers": 8727,
+      "file": "HPM6P31.json.br"
+    },
+    "HPM6P41": {
+      "source": "soc/HPM6P00/HPM6P41/HPM6P41_svd.xml",
+      "sha256": "a96b4eb1487b2394dc6ff15ccaf4a63c71b014e267fa364e6c946d417b05bd20",
+      "peripherals": 82,
+      "registers": 9646,
+      "file": "HPM6P41.json.br"
+    },
+    "HPM6P81": {
+      "source": "soc/HPM6P00/HPM6P81/HPM6P81_svd.xml",
+      "sha256": "911b6a529db14d36380cbc55d35ddb2b72169a8050968930486bb43b5da2133f",
+      "peripherals": 102,
+      "registers": 10692,
+      "file": "HPM6P81.json.br"
+    }
+  }
+}

@@ -1,0 +1,56 @@
+/* The VS Code view owns its splitter, title and collapse state. */
+#cpu-registers{display:block;height:100vh;width:100%;background:var(--bg)}
+#cpu-registers .pxi-bar{display:grid;grid-template-columns:1fr auto;gap:4px 5px;padding:4px 7px}
+#cpu-registers .pxi-bar button{padding-inline:5px}
+#cpu-registers .pxi-segments{margin:0;justify-self:start}
+#cpu-registers #regBase{justify-self:end}
+#cpu-registers #regBase button{padding-inline:4px;font-size:10.5px}
+#cpu-registers .pxi-search{order:0;height:23px;min-width:0}
+#cpu-registers .pxi-search svg{display:inline-block}
+#cpu-registers .reg-actions{justify-content:flex-end}
+#cpu-registers #regCompare span{display:inline}
+#cpu-registers .pxi-sticky .pxi-grid{margin-right:1px;padding:0 6px;height:21px;gap:6px;font-size:11px}
+#cpu-registers .pxi-sticky .pxi-grid>:first-child{font-size:inherit;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#cpu-registers .pxi-sticky .pxi-grid>:nth-child(2){flex-shrink:0}
+#cpu-registers .pxi-sticky .pxi-grid>:first-child::after{content:none}
+#cpu-registers .pxi-sticky{padding-right:0}
+#cpu-registers .compact .reg-bank{grid-template-columns:repeat(auto-fill,minmax(min(100%,136px),1fr))}
+#cpu-registers .compact .reg-bank .pxi-grid{height:19px;padding:0 6px;gap:3px}
+#cpu-registers .compact .reg-pc{grid-column:1/-1}
+#cpu-registers .compact .reg-pc .reg-name{text-transform:uppercase}
+#cpu-registers .compact .reg-pc .reg-location{display:inline-block;margin-left:6px;min-width:0}
+#cpu-registers .compact .reg-pc .reg-label{min-width:0}
+#cpu-registers .compact .reg-pc .pxi-grid b{flex-shrink:0}
+#cpu-registers .compact .reg-name:not(.has-alias){color:var(--blue)}
+#cpu-registers .compact .reg-bank .pxi-grid b:not(.pxi-delta){color:var(--cyan)}
+#cpu-registers .compact .reg-bank .reg-pc .pxi-grid b:not(.pxi-delta){color:var(--blue)}
+#cpu-registers .compact .reg-bank .reg-name{font-size:11px;gap:3px}
+#cpu-registers .compact .reg-name.has-alias{font-size:10px}
+#cpu-registers .compact .reg-name.has-alias em{font-size:11.5px}
+#cpu-registers .compact .reg-bank b{font-size:11.5px}
+#cpu-registers #regRows[data-radix=BIN] .pxi-regs{min-width:0}
+#cpu-registers #regRows[data-radix=BIN] .pxi-grid{grid-template-columns:minmax(70px,.7fr) minmax(120px,2fr);height:auto;padding-block:4px}
+#cpu-registers #regRows[data-radix=BIN] .pxi-grid b{white-space:normal;line-height:1.4;font-size:11.5px}
+#cpu-registers #regRows[data-radix=BIN] .pxi-sticky .pxi-grid{display:flex;justify-content:space-between}
+#cpu-registers .reg-desc{display:none}
+#cpu-registers #cpu-idle{padding:10px 12px;color:var(--muted);line-height:1.7}
+@container inspect (max-width:267px){
+  #cpu-registers .pxi-segments button{padding-inline:3px}
+  #cpu-registers #regBase button{padding-inline:2px;font-size:10px}
+  #cpu-registers #regCompare span{display:none}
+  #cpu-registers .pxi-bar{padding-inline:4px;gap:2px}
+}
+@container inspect (max-width:212px){
+  #cpu-registers .pxi-bar{display:flex;flex-wrap:wrap}
+  #cpu-registers .pxi-search{flex:1 1 80px}
+  #cpu-registers .pxi-segments{margin-right:auto}
+}
+@container inspect (min-width:495px){
+  #cpu-registers .pxi-bar{grid-template-columns:auto auto minmax(100px,1fr) auto}
+}
+#cpu-registers [data-register][aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--vscode-focusBorder,var(--blue));background:color-mix(in srgb,var(--blue) 11%,transparent)}
+#cpu-registers [data-register][aria-pressed=true] .reg-label svg{transform:rotate(90deg)}
+#cpu-registers #regRows:not(.compact) .reg-item{padding-right:0}
+#cpu-registers #regRows:not(.compact) .pxi-grid{grid-template-columns:minmax(85px,1fr) minmax(90px,1fr);padding-right:7px}
+#cpu-registers #regRows:not(.compact) [data-register] b{text-align:right}
+#cpu-registers #regRows:not(.compact) .pxi-sticky .pxi-grid{display:flex;justify-content:space-between}

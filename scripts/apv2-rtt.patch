@@ -1,0 +1,343 @@
+--- a/crates/probex-mcp/src/tools/arm_dap.rs
++++ b/crates/probex-mcp/src/tools/arm_dap.rs
+@@ -694,7 +694,7 @@
+     };
+     read_direct(ctx, sid, hz, base, address, words)
+ }
+-fn read_direct(
++pub(super) fn read_direct(
+     ctx: &McpContext,
+     sid: SessionId,
+     hz: u32,
+@@ -833,6 +833,19 @@
+         return Err(ToolError::invalid_params("Invalid MEM-AP write range"));
+     }
+     let base = port(ctx, sid, ap)?;
++    write_routed(ctx, sid, hz, ap, base, address, bytes)
++}
++
++// The RTT transaction has already resolved the session's logical AP.
++pub(super) fn write_routed(
++    ctx: &McpContext,
++    sid: SessionId,
++    hz: u32,
++    ap: u8,
++    base: Option<u64>,
++    address: u32,
++    bytes: Vec<u8>,
++) -> Result<(), ToolError> {
+     // Keep the streaming word path for aligned downloads on ADIv5.
+     if base.is_none() && address % 4 == 0 && bytes.len() % 4 == 0 {
+         return ctx.client.arm_mem_write(sid, hz, ap, address, bytes)
+--- a/crates/probex-mcp/src/tools/flash_monitor/rtt.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/rtt.rs
+@@ -9,6 +9,147 @@
+ use crate::state::{McpContext, McpRequestId, TargetArch};
+ use crate::tools::{paths, session_id_arg, ToolError};
+ 
++use crate::tools::arm_dap;
++use hpm_rtt::{soft_rtt, SoftRttError};
++use probex_core::ArmRttReply;
++
++// Resolve ADIv6 once per command. ADIv5 keeps its firmware RTT fast path.
++struct ArmPort {
++    sid: SessionId,
++    hz: u32,
++    ap: u8,
++    base: Option<u64>,
++}
++
++fn rtt_error(e: SoftRttError) -> ToolError {
++    ToolError::runtime("arm_rtt", e.to_string(), None)
++}
++
++impl ArmPort {
++    fn bytes(
++        &self,
++        ctx: &McpContext,
++        base: u64,
++        addr: u64,
++        len: usize,
++    ) -> Result<Vec<u8>, SoftRttError> {
++        let addr = u32::try_from(addr).map_err(|_| SoftRttError::new("RTT address overflow"))?;
++        let skip = (addr & 3) as usize;
++        let words = (skip + len).div_ceil(4) as u32;
++        let raw = arm_dap::read_direct(ctx, self.sid, self.hz, base, addr & !3, words)
++            .map_err(|e| SoftRttError::new(e.message))?;
++        Ok(raw[skip..skip + len].to_vec())
++    }
++
++    fn scan(&self, ctx: &McpContext, start: u32, len: u32) -> Result<Option<u32>, ToolError> {
++        let Some(base) = self.base else {
++            return ctx
++                .client
++                .arm_rtt_scan(self.sid, self.hz, self.ap, start, len)
++                .map_err(ToolError::from_client);
++        };
++        hpm_rtt::scan(start.into(), len as usize, |a, n| {
++            self.bytes(ctx, base, a, n)
++        })
++        .map(|cb| cb.map(|b| b.address as u32))
++        .map_err(rtt_error)
++    }
++
++    fn channels(&self, ctx: &McpContext, cb: u32) -> Result<hpm_rtt::RttControlBlock, ToolError> {
++        let Some(base) = self.base else {
++            return ctx
++                .client
++                .arm_rtt_channels(self.sid, self.hz, self.ap, cb)
++                .map_err(ToolError::from_client);
++        };
++        hpm_rtt::read_control_block(cb.into(), |a, n| self.bytes(ctx, base, a, n))
++            .map_err(rtt_error)
++    }
++
++    fn read(
++        &self,
++        ctx: &McpContext,
++        cb: u32,
++        index: u8,
++        limit: u16,
++    ) -> Result<ArmRttReply, ToolError> {
++        if self.base.is_none() {
++            return ctx
++                .client
++                .arm_rtt_read(self.sid, self.hz, self.ap, cb, index, limit)
++                .map_err(ToolError::from_client);
++        }
++        self.transfer(ctx, cb, index, limit, None)
++    }
++
++    fn write(
++        &self,
++        ctx: &McpContext,
++        cb: u32,
++        index: u8,
++        data: Vec<u8>,
++    ) -> Result<ArmRttReply, ToolError> {
++        if self.base.is_none() {
++            return ctx
++                .client
++                .arm_rtt_write(self.sid, self.hz, self.ap, cb, index, data)
++                .map_err(ToolError::from_client);
++        }
++        self.transfer(ctx, cb, index, u16::MAX, Some(&data))
++    }
++
++    fn transfer(
++        &self,
++        ctx: &McpContext,
++        cb: u32,
++        index: u8,
++        limit: u16,
++        down: Option<&[u8]>,
++    ) -> Result<ArmRttReply, ToolError> {
++        let base = self.base.expect("resolved APv2 port");
++        let read = |a, n| self.bytes(ctx, base, a, n);
++        let write = |a: u64, data: &[u8]| {
++            let at = u32::try_from(a).map_err(|_| SoftRttError::new("RTT address overflow"))?;
++            arm_dap::write_routed(
++                ctx,
++                self.sid,
++                self.hz,
++                self.ap,
++                Some(base),
++                at,
++                data.to_vec(),
++            )
++            .map_err(|e| SoftRttError::new(e.message))
++        };
++        let ch = soft_rtt::read_slot(cb.into(), index, down.is_some(), read).map_err(rtt_error)?;
++        let (peer_offset, mut next_host_offset) = if down.is_some() {
++            (ch.read_offset, ch.write_offset)
++        } else {
++            (ch.write_offset, ch.read_offset)
++        };
++        let publish = |a, offset: u32| {
++            write(a, &offset.to_le_bytes())?;
++            next_host_offset = offset;
++            Ok(())
++        };
++        let (confirmed, data) = if let Some(bytes) = down {
++            let count =
++                soft_rtt::write_fresh(ch, &bytes[..bytes.len().min(limit.into())], write, publish)
++                    .map_err(rtt_error)?;
++            (count as u16, Vec::new())
++        } else {
++            let data = soft_rtt::read_fresh(ch, limit.into(), read, publish).map_err(rtt_error)?;
++            (data.len() as u16, data)
++        };
++        Ok(ArmRttReply {
++            confirmed,
++            peer_offset,
++            next_host_offset,
++            data,
++        })
++    }
++}
++
+ pub(super) fn handle_rtt(ctx: &mut McpContext, args: &Value) -> Result<Value, ToolError> {
+     let sid = session_id_arg(ctx, args)?;
+     let session_id = SessionId(sid);
+@@ -26,11 +167,14 @@
+     let (arch, clock_hz, ap, cached_cb) = {
+         let m = ctx.session_mut(sid)?;
+         let ap = parse::opt_u8(args, "ap")?.unwrap_or(m.arm_ap);
+-        crate::tools::arm_dap::require_apsel(m, ap)?;
+         (m.arch, m.clock_hz, ap, m.rtt_control_for_ap(ap))
+     };
+ 
+     if matches!(arch, TargetArch::ArmSwd | TargetArch::ArmJtag) {
++        let port = ArmPort {
++            sid: session_id, hz: clock_hz, ap,
++            base: arm_dap::port(ctx, session_id, ap)?,
++        };
+         let control_addr = || {
+             explicit_cb.or(cached_cb).ok_or_else(|| {
+                 ToolError::runtime(
+@@ -44,10 +188,7 @@
+             "scan" => {
+                 let start = parse::opt_u32(args, "start")?.unwrap_or(0x2000_0000);
+                 let length = parse::opt_u32(args, "length")?.unwrap_or(64 * 1024);
+-                let found = ctx
+-                    .client
+-                    .arm_rtt_scan(session_id, clock_hz, ap, start, length)
+-                    .map_err(ToolError::from_client)?;
++                let found = port.scan(ctx, start, length)?;
+                 let cache = &mut ctx.session_mut(sid)?.arm_rtt_control_by_ap;
+                 match found {
+                     Some(cb) => {
+@@ -65,20 +206,14 @@
+             }
+             "channels" => {
+                 let cb = control_addr()?;
+-                let block = ctx
+-                    .client
+-                    .arm_rtt_channels(session_id, clock_hz, ap, cb)
+-                    .map_err(ToolError::from_client)?;
++                let block = port.channels(ctx, cb)?;
+                 ctx.session_mut(sid)?.arm_rtt_control_by_ap.insert(ap, cb);
+                 Ok(json!({ "session_id": sid, "arch": arch, "control_block": block }))
+             }
+             "read" => {
+                 let cb = control_addr()?;
+                 ctx.rtt_streams.ensure_not_draining(sid, cb, channel)?;
+-                let reply = ctx
+-                    .client
+-                    .arm_rtt_read(session_id, clock_hz, ap, cb, channel, limit as u16)
+-                    .map_err(ToolError::from_client)?;
++                let reply = port.read(ctx, cb, channel, limit as u16)?;
+                 ctx.session_mut(sid)?.arm_rtt_control_by_ap.insert(ap, cb);
+                 format_rtt_read_output(
+                     ctx,
+@@ -106,10 +241,7 @@
+                     cancel_requests,
+                     request_id,
+                     || {
+-                        ctx.client
+-                            .arm_rtt_read(session_id, clock_hz, ap, cb, channel, limit as u16)
+-                            .map(|reply| reply.data)
+-                            .map_err(ToolError::from_client)
++                        port.read(ctx, cb, channel, limit as u16).map(|reply| reply.data)
+                     },
+                 )?;
+                 ctx.session_mut(sid)?.arm_rtt_control_by_ap.insert(ap, cb);
+@@ -118,10 +250,7 @@
+             "write" => {
+                 let cb = control_addr()?;
+                 let data = paths::load_payload_bytes(ctx, args, 1024 * 1024, "RTT payload")?;
+-                let reply = ctx
+-                    .client
+-                    .arm_rtt_write(session_id, clock_hz, ap, cb, channel, data)
+-                    .map_err(ToolError::from_client)?;
++                let reply = port.write(ctx, cb, channel, data)?;
+                 ctx.session_mut(sid)?.arm_rtt_control_by_ap.insert(ap, cb);
+                 Ok(json!({
+                     "session_id": sid,
+--- a/third_party/probex-backend/crates/hpm-rtt/src/soft_rtt.rs
++++ b/third_party/probex-backend/crates/hpm-rtt/src/soft_rtt.rs
+@@ -379,6 +379,30 @@
+     Ok(result)
+ }
+ 
++/// Read just one live descriptor, preserving holes in the RTT tables.
++/// The header and selected slot are sufficient even for a down-only stream.
++pub fn read_slot(
++    address: u64,
++    index: u8,
++    down: bool,
++    mut read: impl FnMut(u64, usize) -> Result<Vec<u8>, SoftRttError>,
++) -> Result<RttChannel, SoftRttError> {
++    let header = read_exact(address, HEADER_SIZE, "RTT header read", &mut read)?;
++    if !header.starts_with(RTT_ID) {
++        return Err(error("SEGGER RTT control block signature is invalid"));
++    }
++    let up_count = word(&header, 16)? as usize;
++    let down_count = word(&header, 20)? as usize;
++    let count = if down { down_count } else { up_count };
++    if up_count > MAX_CHANNELS || down_count > MAX_CHANNELS || index as usize >= count {
++        return Err(error("Invalid RTT channel"));
++    }
++    let slot = index as usize + if down { up_count } else { 0 };
++    let at = address + (HEADER_SIZE + slot * DESCRIPTOR_SIZE) as u64;
++    let bytes = read_exact(at, DESCRIPTOR_SIZE, "RTT descriptor read", &mut read)?;
++    parse_channel(at, &bytes, index.into())?.ok_or_else(|| error("RTT channel is unavailable"))
++}
++
+ /// Fast RTT path: one bounded SBA read, then one offset publication.
+ /// Transport-level status checking and target-side pattern validation provide
+ /// corruption detection without multiplying every payload transaction.
+@@ -387,7 +411,7 @@
+     index: usize,
+     maximum: usize,
+     mut read: impl FnMut(u64, usize) -> Result<Vec<u8>, SoftRttError>,
+-    mut publish_read_offset: impl FnMut(u64, u32) -> Result<(), SoftRttError>,
++    publish_read_offset: impl FnMut(u64, u32) -> Result<(), SoftRttError>,
+ ) -> Result<Vec<u8>, SoftRttError> {
+     let channel = control
+         .up
+@@ -395,6 +419,16 @@
+         .find(|channel| channel.index as usize == index)
+         .ok_or_else(|| error("RTT up channel is unavailable"))?;
+     let channel = refresh_channel(channel, &mut read)?;
++    read_fresh(channel, maximum, read, publish_read_offset)
++}
++
++/// Consume an already refreshed descriptor without another target read.
++pub fn read_fresh(
++    channel: RttChannel,
++    maximum: usize,
++    mut read: impl FnMut(u64, usize) -> Result<Vec<u8>, SoftRttError>,
++    mut publish_read_offset: impl FnMut(u64, u32) -> Result<(), SoftRttError>,
++) -> Result<Vec<u8>, SoftRttError> {
+     let available = if channel.write_offset >= channel.read_offset {
+         channel.write_offset - channel.read_offset
+     } else {
+@@ -420,8 +454,8 @@
+     index: usize,
+     data: &[u8],
+     mut read: impl FnMut(u64, usize) -> Result<Vec<u8>, SoftRttError>,
+-    mut write_data: impl FnMut(u64, &[u8]) -> Result<(), SoftRttError>,
+-    mut publish_write_offset: impl FnMut(u64, u32) -> Result<(), SoftRttError>,
++    write_data: impl FnMut(u64, &[u8]) -> Result<(), SoftRttError>,
++    publish_write_offset: impl FnMut(u64, u32) -> Result<(), SoftRttError>,
+ ) -> Result<usize, SoftRttError> {
+     let channel = control
+         .down
+@@ -429,6 +463,16 @@
+         .find(|channel| channel.index as usize == index)
+         .ok_or_else(|| error("RTT down channel is unavailable"))?;
+     let channel = refresh_channel(channel, &mut read)?;
++    write_fresh(channel, data, write_data, publish_write_offset)
++}
++
++/// Publish the cursor only after both parts of a wrapped write succeed.
++pub fn write_fresh(
++    channel: RttChannel,
++    data: &[u8],
++    mut write_data: impl FnMut(u64, &[u8]) -> Result<(), SoftRttError>,
++    mut publish_write_offset: impl FnMut(u64, u32) -> Result<(), SoftRttError>,
++) -> Result<usize, SoftRttError> {
+     let used = if channel.write_offset >= channel.read_offset {
+         channel.write_offset - channel.read_offset
+     } else {

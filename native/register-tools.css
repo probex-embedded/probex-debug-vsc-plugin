@@ -1,0 +1,98 @@
+/* Same bank, values and flags in the list and the compact register grid. */
+.csr-summary{display:flex;align-items:center;flex-wrap:wrap;gap:4px 14px;padding:4px 10px;color:var(--muted);border-bottom:1px solid var(--border)}
+.csr-summary b{color:var(--vscode-foreground);font-weight:500}
+.csr-summary button.link{display:inline-flex;align-items:center;gap:2px;color:var(--vscode-textLink-foreground);min-width:0;word-break:break-all}
+.csr-summary .tool{margin-left:auto}
+
+.li-reg{--separator:color-mix(in srgb,var(--border) 62%,transparent);background:var(--bg);font-variant-numeric:tabular-nums}
+.li-reg .pxi-bar{gap:8px;padding:5px 11px;flex-wrap:wrap}
+.li-reg :is(.pxi-search,.pxi-segments){background:var(--input)}
+.li-reg .pxi-search{flex:1 0 122px}
+.li-reg #regSearch{width:100%}
+.li-reg .pxi-segments button{padding:0 9px}
+.li-reg .pxi-bar button:disabled{opacity:.55;cursor:default}
+.li-reg [data-group=diff][aria-pressed=true]{background:color-mix(in srgb,var(--amber) 12%,transparent);color:var(--amber)}
+#regBase{font:11px var(--mono);letter-spacing:.025em}
+.reg-actions{display:flex;align-items:center;gap:3px}
+.li-reg .pxi-grid .reg-name{display:inline-flex}
+.reg-location{overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:11px}
+.li-reg .pxi-sticky{background:var(--surface)}
+.li-reg .pxi-sticky .pxi-grid{margin-right:46px;font-size:11.5px;height:23px}
+.li-reg .pxi-grid{
+  height:25px;grid-template-columns:minmax(113px,1fr) repeat(var(--values),minmax(104px,1fr)) minmax(97px,2.2fr);
+  column-gap:10px
+}
+.li-reg .pxi-grid .reg-label{gap:4px}
+.reg-label svg{transition:transform .08s}
+.li-reg [aria-expanded=true] .reg-label svg{transform:rotate(90deg)}
+.reg-name{gap:7px;align-items:baseline;font-weight:500}
+.reg-name em{font-style:normal;font-weight:600;color:var(--text)}
+.reg-name.has-alias{color:var(--muted);min-width:0}
+.reg-name.has-alias em{min-width:4ch}
+.li-reg .pxi-record{border-bottom:1px solid var(--separator)}
+.li-reg .reg-item:hover,.li-reg .reg-item:focus-within{background:var(--hover)}
+.li-reg .reg-item:has([aria-expanded=true]){background:color-mix(in srgb,var(--blue) 8%,transparent)}
+.li-reg .reg-pc .reg-name,.li-reg .reg-pc svg,.li-reg .reg-pc b:not(.pxi-delta){color:var(--blue)}
+.li-reg .reg-pc{background:color-mix(in srgb,var(--blue) 7%,transparent);box-shadow:inset 2px 0 var(--blue)}
+.li-reg .reg-changed{background:color-mix(in srgb,var(--amber) 6%,transparent);box-shadow:inset 2px 0 var(--amber)}
+.li-reg .reg-changed b{font-weight:600;color:var(--amber)}
+.reg-old{font:12px var(--mono);color:var(--muted)}
+.reg-desc{font-size:11.5px}
+.reg-section{font:600 11px/21px var(--vscode-font-family,sans-serif);letter-spacing:.04em;padding:0 14px;background:var(--surface);color:var(--muted);border-bottom:1px solid var(--border)}
+.reg-section small{font:11px var(--mono);margin-left:5px}
+.li-reg .pxi-bits{overflow-wrap:anywhere;padding:6px 14px 7px 28px;line-height:1.7;border-left:2px solid var(--blue);background:var(--input)}
+.li-reg .pxi-bits code{font:inherit;letter-spacing:.03em;margin-right:12px;color:var(--text)}
+.li-reg .pxi-bits>.reg-detail-name{color:var(--blue)}
+.li-reg .pxi-bits>span:last-of-type:not(:nth-child(2)){color:var(--amber)}
+.csr-fields{display:flex;align-items:baseline;gap:3px 12px;flex-wrap:wrap;padding-top:3px;font:11.5px/1.55 var(--mono)}
+.li-reg .csr-fields .reg-flag{margin:0;overflow-wrap:anywhere}
+.li-reg .reg-flag strong{display:inline;color:var(--text);font-weight:500}
+.li-reg .flag-delta strong{color:var(--amber)}
+#regRows[data-radix=BIN] .pxi-grid{grid-template-columns:minmax(110px,1fr) repeat(var(--values),minmax(300px,2fr)) minmax(95px,1fr)}
+#regRows[data-radix=BIN] .pxi-regs{min-width:calc(300px * var(--values) + 313px)}
+/* auto-fill follows the actual width of the bottom panel, including when the
+   primary or secondary sidebar is resized. A selected cell opens a full row. */
+.compact .reg-bank{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,174px),1fr));grid-auto-flow:row dense}
+.compact .reg-bank .pxi-record{position:relative;border-right:1px solid var(--separator);padding:0;min-width:0}
+.compact .reg-bank .pxi-grid{display:flex;justify-content:space-between;gap:5px;height:21px;padding:0 9px}
+.compact .reg-label{flex:1}
+.compact .reg-name.has-alias{font-size:10.5px;flex-direction:row-reverse;gap:4px}
+.compact .reg-name.has-alias.numbered{flex-direction:row}
+.compact .reg-name.has-alias em{font-size:12px;min-width:0}
+.compact .reg-bank :is(.reg-label svg,.reg-desc){display:none}
+.compact .reg-bank .pxi-bits{grid-column:1/-1;padding-left:10px}
+.compact .reg-bank .pxi-grid b{font-size:12px;color:var(--text)}
+.compact .reg-bank .reg-changed b{color:var(--amber)}
+.compact .reg-bank .reg-pc:not(.reg-changed) b{color:var(--blue)}
+.compact .reg-bank .reg-old{font-size:11px;border-left:1px solid var(--border);padding-left:7px}
+.compact .reg-bank .pxi-bits .li-actions{vertical-align:middle;margin-right:8px;opacity:1}
+.compact .pxi-compare .reg-bank{grid-template-columns:repeat(auto-fill,minmax(min(100%,256px),1fr))}
+.compact .pxi-sticky .pxi-grid{display:flex;gap:18px;justify-content:flex-end;margin-right:4px}
+.compact .pxi-sticky .pxi-grid>span:first-child{margin-right:auto}
+.compact .pxi-sticky .reg-desc{display:none}
+.compact .pxi-regs,.compact .pxi-regs.pxi-compare{min-width:0}
+@container inspect (max-width:580px){
+  .li-reg .pxi-bar{gap:4px;padding:4px 7px}
+  .li-reg .pxi-search{order:3;flex-basis:100%}
+  .li-reg .pxi-segments{margin-right:auto}
+  .li-reg .pxi-bar button{padding-inline:5px}
+  .li-reg .pxi-bits{padding-left:9px}
+  .li-reg .pxi-regs,.li-reg .pxi-regs.pxi-compare{min-width:0}
+  .li-reg .pxi-grid{grid-template-columns:minmax(86px,1fr) repeat(var(--values),minmax(83px,1fr));padding-left:5px;gap:4px}
+  .li-reg .reg-desc{display:none}
+  .li-reg .pxi-sticky .pxi-grid{margin-right:44px}
+}
+@container inspect (max-width:341px){
+  .li-reg .pxi-grid{font-size:11px}
+  .li-reg .reg-old{font-size:11px}
+  .li-reg .pxi-sticky .pxi-grid{font-size:10px}
+  .li-reg .pxi-sticky .pxi-grid>:first-child{font-size:0}
+  .li-reg .pxi-sticky .pxi-grid>:first-child::after{content:var(--reg-heading,"名称");font-size:11px}
+  .li-reg .pxi-grid{grid-template-columns:minmax(74px,1fr) repeat(var(--values),minmax(69px,1fr))}
+  .li-reg .reg-name{gap:3px}
+  .li-reg .reg-name.has-alias em{min-width:0}
+}
+@media(prefers-reduced-motion:reduce){.reg-label svg{transition:none}}
+
+:lang(en).native-tools{--reg-heading:"Name"}
+

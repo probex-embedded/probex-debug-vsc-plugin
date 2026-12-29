@@ -1,0 +1,40 @@
+--- a/src/engine/disassembler.ts
++++ b/src/engine/disassembler.ts
+@@ -121,8 +121,8 @@
+     const bytes = new Uint8Array(view.buffer, view.byteOffset + offset, 4);
+     const bytesHex = bytesToHex(bytes);
+ 
+-    // BL / BLX / B.W (Thumb-2)
+-    if ((hw1 & 0xf800) === 0xf000 && (hw2 & 0xc000) === 0xc000) {
++    // BL / B.W (M-profile)
++    if ((hw1 & 0xf800) === 0xf000 && [0x9000, 0xd000].includes(hw2 & 0xd000)) {
+       const S = (hw1 >>> 10) & 1;
+       const J1 = (hw2 >>> 13) & 1;
+       const J2 = (hw2 >>> 11) & 1;
+@@ -149,7 +149,7 @@
+     }
+ 
+     // MOVW / MOVT
+-    if ((hw1 & 0xfb30) === 0xf200 && (hw2 & 0x8000) === 0) {
++    if ((hw1 & 0xfb70) === 0xf240 && (hw2 & 0x8000) === 0) {
+       const isMovt = ((hw1 >>> 7) & 1) === 1;
+       const imm4 = hw1 & 0xf;
+       const i = (hw1 >>> 10) & 1;
+@@ -186,7 +186,7 @@
+     }
+ 
+     // MUL.W / SDIV / UDIV
+-    if ((hw1 & 0xfff0) === 0xfb00 && (hw2 & 0x00f0) === 0x0000) {
++    if ((hw1 & 0xfff0) === 0xfb00 && (hw2 & 0xf0f0) === 0xf000) {
+       const rn = hw1 & 0xf;
+       const rd = (hw2 >>> 8) & 0xf;
+       const rm = hw2 & 0xf;
+@@ -241,7 +241,7 @@
+       bytesHex,
+       size: 4,
+       mnemonic: '.word',
+-      operands: `0x${((hw1 << 16) | hw2 >>> 0).toString(16).padStart(8, '0')}`,
++      operands: `0x${(((hw1 << 16) | hw2) >>> 0).toString(16).padStart(8, '0')}`,
+       isaExt: 'Thumb-2',
+     };
+   }

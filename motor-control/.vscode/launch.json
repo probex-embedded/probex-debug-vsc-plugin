@@ -1,0 +1,10 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    { "name": "ProbeX · 选择探针", "type": "probex", "request": "launch" },
+    { "name": "ProbeX · 附加上次现场", "type": "probex", "request": "attach" },
+    { "name": "ProbeX PLUS · Cortex-M4", "type": "probex", "request": "launch", "profile": "cm4", "probe": "plus", "clockMHz": 30 },
+    { "name": "ProbeX PLUS · Cortex-M0+", "type": "probex", "request": "launch", "profile": "cm0plus", "probe": "plus", "clockMHz": 30 },
+    { "name": "ProbeX OB · HPM5151", "type": "probex", "request": "launch", "profile": "hpm5151", "probe": "ob", "clockMHz": 10 }
+  ]
+}

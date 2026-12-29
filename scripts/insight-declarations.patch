@@ -1,0 +1,33 @@
+--- a/debug_image.rs
++++ b/debug_image.rs
+@@ -557,11 +557,26 @@
+             Some(A::UnitRef(offset)) => Some(unit.entry(offset)?),
+             _ => None,
+         };
++        // A definition can point to a declaration for its name and type.
++        // Locations, ranges and storage still belong to the concrete DIE.
++        let specification = match (e.attr_value(DW_AT_specification)?, &origin) {
++            (None, Some(parent)) => parent.attr_value(DW_AT_specification)?,
++            (value, _) => value,
++        };
++        let declaration = match specification {
++            Some(A::UnitRef(offset)) => Some(unit.entry(offset)?),
++            _ => None,
++        };
+         let inherited = |attr| -> g::Result<_> {
+-            match (e.attr_value(attr)?, &origin) {
+-                (None, Some(decl)) => decl.attr_value(attr),
+-                (value, _) => Ok(value),
+-            }
++            if let Some(value) = e.attr_value(attr)? {
++                return Ok(Some(value));
++            }
++            for die in origin.iter().chain(declaration.iter()) {
++                if let Some(value) = die.attr_value(attr)? {
++                    return Ok(Some(value));
++                }
++            }
++            Ok(None)
+         };
+         let key = e.offset().0;
+         let mut scope = parents.last().and_then(|p| p.1.clone());

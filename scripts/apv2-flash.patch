@@ -1,0 +1,359 @@
+--- a/crates/probex-cortex-points/src/adaptive.rs
++++ b/crates/probex-cortex-points/src/adaptive.rs
+@@ -3,12 +3,13 @@
+ use probex_core::{ArmNativeOp as Op, ArmPointKind, FirmwareStatus};
+ 
+ impl FlashPoints {
++    fn point_command(&self, wire:&mut dyn CortexWire, op:Op) -> Result<probex_core::ArmNativeReceipt,String> {
++        let mut arm = self.arm(wire)?;
++        arm.native_point(op)
++    }
+     pub(super) fn claim(&mut self, wire: &mut dyn CortexWire, addr: u32) -> Result<(), String> {
+         self.uncertain = true;
+-        let r = wire
+-            .arm_native_command(
+-                self.clock,
+-                0,
++        let r = self.point_command(wire,
+                 Op::Install {
+                     kind: ArmPointKind::Execute,
+                     address: addr,
+@@ -31,8 +32,7 @@
+     pub(super) fn release(&mut self, wire: &mut dyn CortexWire, addr: u32) -> Result<(), String> {
+         let point_id = *self.tokens.get(&addr).ok_or("Missing owned FPB token")?;
+         self.uncertain = true;
+-        let r = wire
+-            .arm_native_command(self.clock, 0, Op::Remove { point_id })
++        let r = self.point_command(wire, Op::Remove { point_id })
+             .map_err(|e| e.to_string())?;
+         if r.status != FirmwareStatus::Ok || r.cleanup != FirmwareStatus::Ok {
+             return Err(format!("Unconfirmed automatic FPB removal: {r:?}"));
+@@ -81,7 +81,7 @@
+         edit_addresses(&mut addresses, cold, true)?;
+         // Stage backups before changing either comparator. The source is
+         // already restored; a patched destination still needs a restore.
+-        let mut arm = Arm::from_wire(Box::new(&mut *wire), self.clock, ArmLink::Swd, 0, None);
++        let mut arm = self.arm(&mut *wire)?;
+         let next = Point::prepare(&self.g, &mut arm, cold, addresses, other)?;
+         let source = if dest != base && !remaining.is_empty() {
+             Some(Point::prepare(&self.g, &mut arm, pc, remaining, Some(old))?)
+--- a/crates/probex-cortex-points/src/lib.rs
++++ b/crates/probex-cortex-points/src/lib.rs
+@@ -175,7 +175,17 @@
+         op(arm)
+     }
+ }
++impl FlashPoints {
++    fn arm<'w>(&self, wire: &'w mut dyn CortexWire) -> Result<Arm<'w>, String> {
++        let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
++        if let Some(bus) = cortex_patch::point_bus(self.g.part) {
++            arm.bind_debug_bus(bus)?;
++        }
++        Ok(arm)
++    }
++}
+ impl FlashPoint for FlashPoints {
++    fn route(&self) -> Option<u64> { cortex_patch::physical_port(self.g.part) }
+     fn part(&self) -> u32 {
+         self.g.part
+     }
+@@ -190,7 +200,7 @@
+             return Err("Point already owned or recovery pending".into());
+         }
+         let hw = {
+-            let mut arm = Arm::from_wire(Box::new(&mut *wire), self.clock, ArmLink::Swd, 0, None);
++            let mut arm = self.arm(&mut *wire)?;
+             if !arm.halted()? {
+                 return Err("Halt before automatic placement".into());
+             }
+@@ -272,7 +282,7 @@
+         if self.uncertain {
+             return Err("Flash recovery required".into());
+         }
+-        let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
++        let mut arm = self.arm(wire)?;
+         if !arm.halted()? {
+             return Err("Halt before applying Flash edits".into());
+         }
+@@ -331,7 +341,7 @@
+             &backup_bytes(&point.journal),
+             "Flash backup changed",
+         )?;
+-        let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
++        let mut arm = self.arm(wire)?;
+         self.uncertain = true;
+         let next = in_view(&mut arm, self.g.part, |arm| {
+             
+@@ -355,7 +365,7 @@
+             .sectors
+             .get(&(sector_base(self.g.part, pc)))
+             .ok_or("Missing Flash backup")?;
+-        let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
++        let mut arm = self.arm(wire)?;
+         self.uncertain = true;
+         point.execute(&mut arm, restore)?;
+         self.uncertain = restore;
+@@ -372,7 +382,7 @@
+         if self.sectors.is_empty() {
+             return Ok(());
+         }
+-        let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
++        let mut arm = self.arm(wire)?;
+         if !arm.halted()? {
+             arm.halt()?;
+         }
+@@ -489,7 +499,7 @@
+         if !edit_addresses(&mut addresses, address, set)? {
+             return Ok(());
+         }
+-        let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, 0, None);
++        let mut arm = self.arm(wire)?;
+         if !arm.halted()? {
+             if set {
+                 return Err("Halt before setting a Flash breakpoint".into());
+@@ -523,3 +533,4 @@
+     }
+ 
+ }
++pub fn route(g: &Generic) -> Option<u64> { cortex_patch::physical_port(g.part) }
+--- a/crates/probex-cortex-points/src/placement.rs
++++ b/crates/probex-cortex-points/src/placement.rs
+@@ -32,7 +32,7 @@
+         for (pc, sensitive) in waiting {
+             if !self.pending.contains_key(&sector_base(self.g.part, pc)) { continue; }
+             let victim = {
+-                let mut arm = Arm::from_wire(Box::new(&mut *wire), self.clock, ArmLink::Swd, 0, None);
++                let mut arm = self.arm(&mut *wire)?;
+                 in_view(&mut arm, self.g.part, |arm| -> Result<_, String> {
+                     if free_fpb(|a| arm.word(a))? > 0 {
+                         return Ok(Some(None));
+--- a/crates/probex-mcp/src/tools/core_mem/breakpoints.rs
++++ b/crates/probex-mcp/src/tools/core_mem/breakpoints.rs
+@@ -61,9 +61,6 @@
+             ))
+         }
+     };
+-    if let DebugTarget::CortexM { ap, .. } = target {
+-        crate::tools::arm_dap::require_apsel(meta, ap)?;
+-    }
+     let arm = matches!(target, DebugTarget::CortexM { .. });
+     let bp_kind = parse::opt_str(args, "kind").unwrap_or("hardware");
+     #[cfg(feature = "cortex-m-bundled")]
+@@ -86,6 +83,9 @@
+             address,
+         )
+         .map_err(|e| ToolError::runtime("flash_binding", e, None))?;
++        if crate::tools::arm_dap::port(ctx, session_id, 0)? != probex_cortex_points::route(&g) {
++            return Err(ToolError::invalid_params("Flash loader and debug port differ"));
++        }
+         let (base, size) = probex_cortex_points::sector(&g, address);
+         let sector = probex_proto::AddressRange::new(base.into(), size.into()).unwrap();
+         let bank = probex_proto::AddressRange::new(g.base.into(), g.size.into()).unwrap();
+@@ -125,6 +125,9 @@
+             json!({"kind":kind,"address":format!("0x{address:08x}"),"set":set,"cleared":!set}),
+         );
+     }
++    if let DebugTarget::CortexM { ap, .. } = target {
++        if action != "list_bp" { crate::tools::arm_dap::require_apsel(meta, ap)?; }
++    }
+     if !arm && action == "rv_order" {
+         return rv_placement::order(ctx, sid, args);
+     }
+@@ -310,10 +313,10 @@
+     }
+     if matches!(action, "list_bp" | "list_wp") {
+         let watch = action == "list_wp";
+-        let points = ctx
++        let points = if arm && !watch && crate::tools::arm_dap::port(ctx, session_id, parse::opt_u8(args, "ap")?.unwrap_or(default_ap))?.is_some() { Vec::new() } else { ctx
+             .client
+             .debug_points(session_id, target, watch)
+-            .map_err(debug_error)?;
++            .map_err(debug_error)? };
+         let list: Vec<_> = points
+             .into_iter()
+             .map(|entry| {
+--- a/crates/probex-runtime/src/engine/cortex_point.rs
++++ b/crates/probex-runtime/src/engine/cortex_point.rs
+@@ -5,6 +5,7 @@
+ use probex_core::{ArmNativeOp as Op, ArmNativeReceipt, CortexWire, FirmwareStatus};
+ 
+ pub trait FlashPoint: Send {
++    fn route(&self) -> Option<u64> { None }
+     fn part(&self) -> u32;
+     fn ready(&self) -> bool;
+     fn hardware(&self) -> Vec<u32> {
+@@ -135,7 +136,25 @@
+         if !points.ready() {
+             return Err(failed("Restore Flash backups before execution".into()));
+         }
+-        let snap = wire.arm_native_command(hz, ap, Op::Snapshot)?;
++        let route = points.route();
++        let command = |wire: &mut dyn CortexWire, hz, ap, op| -> Result<ArmNativeReceipt,SessionError> {
++            use probex_core::Apv2Action as A;
++            let Some(base) = route else { return Ok(wire.arm_native_command(hz,ap,op)?); };
++            let action = match op {
++                Op::Snapshot => A::Status,
++                Op::Resume {..} => A::Resume,
++                Op::Step {..} => A::StepRegisters,
++                _ => return Err(failed("Unknown Flash operation".into())),
++            };
++            let stop = wire.arm_apv2_core(hz,base,action)?.ok_or_else(||failed("Missing APv2 receipt".into()))?;
++            let mut r = stop.receipt;
++            r.core = Some(stop.core);
++            if let Some(regs) = stop.registers {
++                r.pc = Some(regs[15]);
++            }
++            Ok(r)
++        };
++        let snap = command(wire,hz, ap, Op::Snapshot)?;
+         if snap.status != FirmwareStatus::Ok
+             || snap.cleanup != FirmwareStatus::Ok
+             || (id != 0 && snap.stop_id != Some(id))
+@@ -151,7 +170,7 @@
+         // Check the caller's token before any loader activity. Keep the original
+         // stop cause for breakpoint classification but never reuse a stale token.
+         let op = if points.flush(wire, hit).map_err(failed)? {
+-            let after = wire.arm_native_command(hz, ap, Op::Snapshot)?;
++            let after = command(wire,hz, ap, Op::Snapshot)?;
+             if after.status != FirmwareStatus::Ok
+                 || after.cleanup != FirmwareStatus::Ok
+                 || after.pc != snap.pc
+@@ -171,13 +190,13 @@
+             op
+         };
+         let Some(pc) = hit else {
+-            return Ok(wire.arm_native_command(hz, ap, op)?);
++            return Ok(command(wire,hz, ap, op)?);
+         };
+         let hardware = points.hardware().contains(&pc);
+         if hardware {
+             points.before_hardware_step(wire, pc).map_err(failed)?;
+         } else if let Some(next) = points.displace(wire, pc).map_err(failed)? {
+-            let mut after = wire.arm_native_command(hz, ap, Op::Snapshot)?;
++            let mut after = command(wire,hz, ap, Op::Snapshot)?;
+             if after.status != FirmwareStatus::Ok
+                 || after.cleanup != FirmwareStatus::Ok
+                 || after.pc != Some(next)
+@@ -188,7 +207,7 @@
+                 ));
+             }
+             if resume {
+-                return Ok(wire.arm_native_command(
++                return Ok(command(wire,
+                     hz,
+                     ap,
+                     Op::Resume {
+@@ -208,7 +227,7 @@
+         if !hardware {
+             points.patch(wire, pc, true).map_err(failed)?;
+         }
+-        let step = wire.arm_native_command(
++        let step = command(wire,
+             hz,
+             ap,
+             Op::Step {
+@@ -223,13 +242,13 @@
+         });
+         points.rearm(wire, pc, completed).map_err(failed)?;
+         let mut step = step?;
+-        let after = wire.arm_native_command(hz, ap, Op::Snapshot)?;
++        let after = command(wire,hz, ap, Op::Snapshot)?;
+         if after.status != FirmwareStatus::Ok
+             || after.cleanup != FirmwareStatus::Ok
+             || after.pc != step.pc
+             || !after.core.is_some_and(|s| s.halted)
+         {
+-            return Err(failed("Cannot verify stop after Flash reinsert".into()));
++            return Err(failed(format!("Cannot verify stop after Flash reinsert: {:?} -> {:?}", step.pc, after.pc)));
+         }
+         step.stop_id = after.stop_id;
+         if !resume {
+@@ -241,7 +260,7 @@
+         {
+             return Err(failed("Interrupted Flash breakpoint step".into()));
+         }
+-        Ok(wire.arm_native_command(
++        Ok(command(wire,
+             hz,
+             ap,
+             Op::Resume {
+--- a/crates/probex-runtime/src/engine/extensions.rs
++++ b/crates/probex-runtime/src/engine/extensions.rs
+@@ -651,6 +651,16 @@
+                     )));
+                     return None;
+                 }
++                use probex_core::{Apv2Action as A, ArmNativeOp as Op};
++                if matches!(action,A::Resume|A::Step) && self.flash_point.as_ref().and_then(|p|p.route()) == Some(base) {
++                    let op = match action {
++                        A::Resume => Op::Resume {stop_id:0,wait_ms:100},
++                        _ => Op::Step {stop_id:0,wait_ms:100},
++                    };
++                    let result = self.flash_control(clock_hz,0,op).map(|receipt|receipt.core.map(|core|probex_core::Apv2Stop{receipt,core,registers:None}));
++                    let _ = respond_to.send(result);
++                    return None;
++                }
+                 // ADIv6 addresses must never alias entries in the APSEL stop ledger.
+                 let result = self
+                     .core_session
+--- a/third_party/probex-backend/crates/probex-cortex/src/batch.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/batch.rs
+@@ -5,6 +5,7 @@
+ 
+ #[derive(serde::Serialize, serde::Deserialize)]
+ pub struct Binding {
++    #[cfg_attr(feature = "bundled-catalog", serde(deserialize_with = "restore_method"))]
+     pub method: FlashMethod,
+     pub physical_start: u32,
+     /// Known Flash outside the routed image, including alternate views.
+@@ -18,6 +19,17 @@
+     pub stack_bytes: u32,
+ }
+ 
++// Loader.session is local-only. Reconstruct it from the bundled bank
++// after the Flash plan crosses the JSON boundary, just as Catalog::loader does.
++#[cfg(feature = "bundled-catalog")]
++fn restore_method<'de, D: serde::Deserializer<'de>>(input: D) -> Result<FlashMethod, D::Error> {
++    let mut method = <FlashMethod as serde::Deserialize>::deserialize(input)?;
++    if let FlashMethod::Flm(loader, bank) = &mut method {
++        loader.session = bank.bus_session();
++    }
++    Ok(method)
++}
++
+ impl Binding {
+     pub fn new(method: FlashMethod, settings: &Settings) -> Self {
+         let physical_start = match &method {
+--- a/third_party/probex-backend/crates/probex-cortex/src/cortex_patch.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/cortex_patch.rs
+@@ -117,13 +117,12 @@
+         && physical_port(part).is_none())
+     .then_some(g.core)
+ }
+-pub(crate) fn physical_port(id: u32) -> Option<u64> {
+-    let (i, j) = location(id)?;
+-    Some(
+-        Catalog::bundled_shared().devices[i].banks[j]
+-            .bus_session()?
+-            .security_port,
+-    )
++pub fn point_bus(id: u32) -> Option<crate::flm::BusSession> {
++    let (i,j) = location(id)?;
++    Catalog::bundled_shared().devices[i].banks[j].bus_session()
++}
++pub fn physical_port(id: u32) -> Option<u64> {
++    Some(point_bus(id)?.security_port)
+ }
+ pub fn generic(id: u32) -> Option<flash::Generic> {
+     use std::{
+--- a/third_party/probex-backend/crates/probex-cortex/src/displace.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/displace.rs
+@@ -131,7 +131,7 @@
+         };
+         if self.ap != g.ap
+             || !matches!(self.link, ArmLink::Swd)
+-            || self.dfp_ports.apv2.is_some()
++            || self.dfp_ports.apv2 != crate::cortex_patch::physical_port(id)
+             || !(g.start()..g.base + g.size).contains(&pc)
+             || pc & 1 != 0
+             || j.addresses.binary_search(&pc).is_err()

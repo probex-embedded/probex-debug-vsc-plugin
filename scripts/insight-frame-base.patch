@@ -1,0 +1,203 @@
+--- a/debug_image.rs
++++ b/debug_image.rs
+@@ -426,6 +426,7 @@
+ 
+ #[derive(Default)]
+ struct Local {
++    frame_bases: Arc<FrameBases>,
+     object_index: Option<usize>,
+     missing_location: bool,
+     value: Value,
+@@ -520,7 +521,7 @@
+     let mut dies = BTreeMap::<usize, Die>::new();
+     let mut variables = vec![];
+     let mut calls = entry::Indexer::default();
+-    let mut parents: Vec<(usize, Option<String>, bool)> = vec![];
++    let mut parents: Vec<(usize, Option<String>, Arc<FrameBases>)> = vec![];
+     let mut scopes: Vec<(isize, Arc<[g::Range]>)> = vec![];
+     let mut cursor = unit.entries();
+     let mut depth = 0;
+@@ -611,18 +612,13 @@
+             Some(A::UnitRef(r)) => Some(r.0),
+             _ => None,
+         };
+-        let mut cfa_base = parents.last().is_some_and(|p| p.2);
+-        if tag == DW_TAG_subprogram {
++        let frame_bases = if tag == DW_TAG_subprogram {
+             scope = Some(name.clone());
+-            cfa_base = match e.attr_value(DW_AT_frame_base)? {
+-                Some(A::Exprloc(expr)) => {
+-                    let mut ops = expr.operations(unit.encoding());
+-                    matches!(ops.next(), Ok(Some(g::Operation::CallFrameCFA)))
+-                        && matches!(ops.next(), Ok(None))
+-                }
+-                _ => false,
+-            };
+-        }
++            Arc::new(FrameBases::read(dwarf, unit, e.attr_value(DW_AT_frame_base)?)?)
++        } else {
++            parents.last().map(|p| p.2.clone()).unwrap_or_default()
++        };
++        let has_base = !matches!(frame_bases.fixed, BaseRule::Unknown) || !frame_bases.locations.is_empty();
+         let parent = parents.last().and_then(|p| dies.get_mut(&p.0));
+         match tag {
+             DW_TAG_member => {
+@@ -634,7 +630,7 @@
+                     if e.attr(DW_AT_bit_size)?.is_some()
+                         || (parent.tag != DW_TAG_union_type && offset.is_none())
+                     {
+-                        parents.push((key, scope, cfa_base));
++                        parents.push((key, scope, frame_bases));
+                         continue;
+                     }
+                     parent.fields.push((name, offset.unwrap_or(0), t))
+@@ -662,7 +658,7 @@
+                 let mut fixed = Storage::Missing;
+                 match location {
+                     Some(A::Exprloc(expr)) => {
+-                        fixed = decode_location(expr, unit, cfa_base);
++                        fixed = decode_location(expr, unit, has_base);
+                         if let Storage::Direct(fields) = &fixed {
+                             v.as_object_mut()
+                                 .unwrap()
+@@ -674,7 +670,7 @@
+                             while let Some(entry) = list.next()? {
+                                 locations.push((
+                                     entry.range,
+-                                    decode_location(entry.data, unit, cfa_base),
++                                    decode_location(entry.data, unit, has_base),
+                                 ));
+                             }
+                         }
+@@ -690,6 +686,7 @@
+                     (
+                         function,
+                         Local {
++                            frame_bases: frame_bases.clone(),
+                             object_index: None,
+                             depth,
+                             locations,
+@@ -735,7 +732,7 @@
+             }
+             _ => {}
+         }
+-        parents.push((key, scope, cfa_base));
++        parents.push((key, scope, frame_bases));
+     }
+     let resolve = |mut key: Option<usize>| {
+         let mut name = String::new();
+@@ -1366,6 +1363,10 @@
+                         "reason": if local.missing_location {"noLocation"} else {"outsideRange"}}));
+                     return None;
+                 }
++                let snapshot = Snapshot {
++                    frame_base: local.frame_bases.at(pc).resolve(&snapshot),
++                    ..snapshot
++                };
+                 let storage = local.storage(pc);
+                 let size = v["byteSize"].as_u64()? as usize;
+                 if matches!(v["scalarKind"].as_str(), Some("struct" | "array" | "union")) {
+@@ -1551,6 +1552,7 @@
+                     Snapshot {
+                         regs: evidence,
+                         cfa: frame_base,
++                        frame_base: frame_base,
+                         base,
+                         stack,
+                         entry: frame_base
+@@ -1962,6 +1964,7 @@
+     fn scoped_locals_respect_disjoint_ranges_and_shadow_unavailable_values() {
+         let mut image = Image::default();
+         let inner = Local {
++            frame_bases: Default::default(),
+             object_index: None,
+             locations: vec![],
+             missing_location: false,
+@@ -1993,6 +1996,7 @@
+                 Snapshot {
+                     regs: &regs,
+                     cfa: None,
++                    frame_base: None,
+                     base: 0,
+                     stack: &[],
+                     entry: None,
+@@ -2125,6 +2129,7 @@
+             Snapshot {
+                 regs: &regs,
+                 cfa: Some(0x8004),
++                frame_base: Some(0x8004),
+                 base: 0x8000,
+                 stack: &[0, 0, 0x34, 0x12],
+                 entry: None,
+@@ -2142,6 +2147,7 @@
+                     Snapshot {
+                         regs: &regs,
+                         cfa: Some(0x8004),
++                        frame_base: Some(0x8004),
+                         base: 0x8000,
+                         stack: &[0; 3],
+                         entry: None
+--- a/debug_image/location.rs
++++ b/debug_image/location.rs
+@@ -22,6 +22,7 @@
+     pub entry: Option<super::entry::Evidence<'a>>,
+     pub regs: &'a [Option<u32>; 32],
+     pub cfa: Option<u32>,
++    pub frame_base: Option<u32>,
+     pub base: u32,
+     pub stack: &'a [u8],
+ }
+@@ -73,7 +74,7 @@
+                     storage["baseRegOffset"].as_i64()?,
+                 )
+             } else {
+-                (self.cfa?, storage["frameOffset"].as_i64()?)
++                (self.frame_base?, storage["frameOffset"].as_i64()?)
+             };
+             u32::try_from(i64::from(base).checked_add(offset)?).ok()?
+         };
+@@ -99,9 +100,9 @@
+             (register(r)?, storage["baseRegOffset"].as_i64()?, label(r))
+         } else {
+             (
+-                self.cfa?,
++                self.frame_base?,
+                 storage["frameOffset"].as_i64()?,
+-                "CFA".to_owned(),
++                if self.frame_base == self.cfa { "CFA" } else { "FB" }.to_owned(),
+             )
+         };
+         let addr = u32::try_from(i64::from(start).checked_add(offset)?).ok()?;
+@@ -164,7 +165,7 @@
+                     eval.resume_with_memory(g::Value::Generic(self.memory(address, size as usize)?))
+                 }
+                 E::RequiresCallFrameCfa => eval.resume_with_call_frame_cfa(self.cfa?.into()),
+-                E::RequiresFrameBase if cfa_base => eval.resume_with_frame_base(self.cfa?.into()),
++                E::RequiresFrameBase if cfa_base => eval.resume_with_frame_base(self.frame_base?.into()),
+                 E::RequiresRelocatedAddress(address) => eval.resume_with_relocated_address(address),
+                 _ => return None,
+             }
+@@ -223,6 +224,7 @@
+             entry: None,
+             regs: &regs,
+             cfa: Some(0x8004),
++            frame_base: Some(0x8004),
+             base: 0x8000,
+             stack: &[0xab, 0xcd, 0xef, 0x01],
+         };
+@@ -245,6 +247,7 @@
+         let stop = Snapshot {
+             regs: &regs,
+             cfa: Some(0x8020),
++            frame_base: Some(0x8020),
+             base: 0,
+             stack: &[],
+             entry: None,
+@@ -275,6 +278,7 @@
+             entry: None,
+             regs: &[None; 32],
+             cfa: None,
++            frame_base: None,
+             base: 0,
+             stack: &[],
+         };

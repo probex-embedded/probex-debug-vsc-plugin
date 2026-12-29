@@ -1,0 +1,40 @@
+.mw { display:flex; flex-direction:column; height:100%; min-height:120px; padding-inline:10px; font-size:12px }
+.mw [hidden] { display:none }
+.mw .empty { display:flex; flex-direction:column; flex:1; text-align:center; justify-content:center; align-items:center; gap:10px; color:var(--muted); text-wrap:balance }
+.mw .empty button { height:28px; padding-inline:12px; font-size:13px }
+.mw-bar { display:flex; flex:none; align-items:center; gap:6px; padding-block:5px; border-bottom:1px solid var(--border); white-space:nowrap; overflow:auto; scrollbar-width:thin }
+.mw button,.mw select { flex:none; font-size:12px; border-radius:3px; height:25px; padding:3px 7px }
+.mw button:disabled { opacity:.55 }
+.mw button:hover:not(:disabled,.primary) { background:var(--hover) }
+.mw-bar button svg { color:var(--cyan) }
+.mw-bar [data-watch=stop] svg { color:var(--amber) }
+.mw-bar [data-watch=choose] { color:var(--blue) }
+#mw-meta { margin-left:auto; color:var(--muted) }
+#mw-error { color:var(--vscode-errorForeground,var(--red)); flex:none; padding:4px 0 }
+.mw-rows { overflow:auto; flex:1 }
+.mw table { width:100%; border-collapse:collapse; text-align:right; white-space:nowrap; font:12px var(--mono) }
+.mw td,.mw th { padding:4px 9px; height:26px }
+.mw :is(td,th):first-child { text-align:left }
+.mw thead { position:sticky; top:0; background:var(--bg) }
+.mw th { color:var(--muted); font:12px var(--vscode-font-family,sans-serif) }
+.mw tbody tr:hover { background:var(--hover) }
+.mw td:last-child { padding:0; width:82px }
+.mw td button { color:var(--muted); padding:4px 6px }
+.mw td:nth-child(7) { color:var(--blue) }
+.mw-value { color:var(--cyan) }
+.mw-value.changed { color:var(--amber); background:color-mix(in srgb,var(--amber) 8%,transparent) }
+.panel-tabs { flex:1 1 auto; overflow-x:auto; scrollbar-width:none; min-width:0 }
+.panel-tabs button { white-space:nowrap; flex-shrink:0 }
+@media(max-width:780px){.mw td,.mw th{padding-inline:5px}.mw{padding-inline:6px}}
+
+
+.mw .mw-source{flex:none}
+.mw .mw-source button{height:23px}
+.mw .mw-source button[aria-pressed=true],#varChanges[aria-pressed=true]{color:var(--vscode-inputOption-activeForeground,var(--text));background:var(--vscode-inputOption-activeBackground,var(--selected))}
+.mw-stop .pxi-search{min-width:130px;max-width:380px;flex:1 1 auto}
+#varSearch{min-width:0;width:100%}
+#varRows td:nth-last-child(2){color:var(--blue)}
+#varRows td:last-child{width:100px}
+#varRows td:first-child{max-width:36vw;overflow:hidden;text-overflow:ellipsis}
+#varEmpty{margin:16px auto;color:var(--muted);text-align:center}
+

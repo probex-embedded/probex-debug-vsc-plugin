@@ -1,0 +1,120 @@
+#rtos{display:flex;flex-direction:column;min-height:126px;height:100%;font-size:12px;container:rtos / inline-size;--rule:color-mix(in srgb,var(--border) 64%,transparent)}
+#rtos [hidden]{display:none}
+.tasks-bar{display:flex;align-items:center;flex:none;gap:9px;min-height:35px;padding:4px 10px;white-space:nowrap;overflow:auto;scrollbar-width:thin;border-bottom:1px solid var(--border)}
+.tasks-bar>*{flex:none}
+.tasks-bar>strong{font-weight:600}
+.tasks-bar button{font:inherit;padding:3px 6px;height:24px;color:var(--muted);border-radius:4px}
+.tasks-bar button[aria-pressed=true]{background:color-mix(in srgb,var(--blue) 13%,transparent);color:var(--blue)}
+.tasks-bar button:hover{color:var(--text)}
+#task-tabs button{height:23px;gap:5px;padding-inline:8px;border-radius:0}
+#task-tabs{background:var(--input)}
+#task-tabs small{font:11px var(--mono);color:inherit}
+#task-search{margin-left:auto;height:24px;flex:0 1 172px;min-width:90px;background:var(--input)}
+#task-search input{width:100%;background:none;border:none;font:12px var(--vscode-font-family,sans-serif);outline:none;color:var(--text)}
+#task-search:focus-within{border-color:var(--blue)}
+#task-read{color:var(--blue)}
+#task-read:disabled{opacity:.65}
+#task-note{flex:none;padding:3px 11px;font-size:11.5px;background:var(--surface);border-bottom:1px solid var(--rule)}
+#task-note,#task-stats,#rtos th,#rtos small,#rtos [data-pin],#task-search{color:var(--muted)}
+#task-stats{font:11px var(--mono)}
+#task-follow{margin-left:auto}
+#task-follow:not([hidden])+#task-search{margin-left:0}
+#task-note.problem,.task-alert,#rtos .task-name svg:last-child{color:var(--amber)}
+.task-content{flex:1;min-height:0;display:flex}
+.tasks-body{container:task-list / inline-size;min-height:0;flex:1;min-width:0;overflow:auto;scrollbar-width:thin}
+#rtos :is(button,th,td){white-space:nowrap}
+.tasks-body table{width:100%;border-collapse:separate;border-spacing:0;font:12px var(--mono);font-variant-numeric:tabular-nums;text-align:left}
+.tasks-body thead,.task-extra>header{position:sticky;top:0;background:var(--surface);z-index:1}
+.tasks-body th{font:11.5px var(--vscode-font-family,sans-serif);height:24px}
+.tasks-body td{height:29px}
+.tasks-body :is(td,th){padding:3px 9px;border-bottom:1px solid var(--rule)}
+.tasks-body thead th{border-bottom-color:var(--border)}
+.tasks-body [data-task]{cursor:pointer}
+.tasks-body :is(.task-name,.task-where){max-width:200px;min-width:108px}
+.tasks-body .task-name button,.task-where button{max-width:100%;display:flex;justify-content:flex-start;gap:4px}
+.tasks-body .task-name span,.tasks-body .task-where button,.task-extra :is(.task-frame b,.task-frame span,header strong),.task-status small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tasks-body .task-where .task-link{display:block;text-align:left;max-width:min(17cqw,28ch)}
+.task-where button svg{vertical-align:middle;opacity:.65}
+.tasks-body .task-name svg,.task-state,.task-extra svg{flex:none}
+.task-state{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font:12px var(--vscode-font-family,sans-serif)}
+.task-state::before{content:"";display:block;width:6px;height:6px;border-radius:50%;background:currentColor}
+.task-state.Running{color:var(--cyan)}
+.task-state.Ready{color:var(--blue)}
+.task-state.Blocked,.task-state.Interrupted{color:var(--amber)}
+.task-status small{display:block;max-width:16ch;margin-left:12px;font:11px var(--mono)}
+.tasks-body .priority{text-align:center}
+.tasks-body .active{background:color-mix(in srgb,var(--cyan) 6%,transparent)}
+.tasks-body .active td:first-child{box-shadow:inset 2px 0 var(--cyan);color:var(--cyan)}
+.tasks-body tr[data-task]:hover,.tasks-body button:hover,.task-frame:hover{background:var(--hover)}
+.tasks-body tr.selected{background:color-mix(in srgb,var(--blue) 13%,var(--bg))}
+.tasks-body button,.task-extra button{font:inherit;color:inherit;padding:0}
+#rtos .task-address,#rtos .task-link{color:var(--blue);font-family:var(--mono)}
+#rtos .task-address:hover,#rtos .task-link:hover{text-decoration:underline}
+.tasks-body .task-pin{text-align:center;width:30px}
+#rtos [data-pin]{padding:2px;opacity:.65}
+#rtos tr:hover [data-pin],#rtos tr:focus-within [data-pin]{opacity:1;color:var(--blue)}
+.tasks-body .task-empty,.tasks-body .idle,.task-extra small{font:12px var(--vscode-font-family,sans-serif);color:var(--muted)}
+.tasks-body .task-empty,.tasks-body .idle{padding-block:24px;text-align:center}
+.stack-meter{min-width:134px;max-width:220px;display:grid;grid-template-columns:1fr auto;align-items:center;gap:1px 6px;font-size:11px;color:var(--text);--fill:var(--cyan)}
+.stack-meter span:nth-child(2){color:var(--fill)}
+.stack-meter small{font-size:11px}
+.stack-meter.attention{--fill:var(--amber)}
+.stack-meter.warning{--fill:var(--red)}
+.stack-meter meter{width:100%;height:4px;grid-column:1/-1;appearance:none}
+.stack-meter meter::-webkit-meter-bar{height:3px;border:none;border-radius:2px;background:var(--border)}
+.stack-meter meter::-webkit-meter-optimum-value{background:var(--fill);border-radius:2px}
+.task-extra{width:clamp(324px,33%,560px);border-left:1px solid var(--border);overflow:auto;scrollbar-width:thin;min-height:0}
+.task-extra>header{display:flex;align-items:center;height:25px;gap:8px;padding:0 9px;border-bottom:1px solid var(--border)}
+.task-extra>header strong{font:600 12px var(--mono);color:var(--blue)}
+.task-extra>header small{white-space:nowrap;font-size:11px}
+.task-extra>header button{margin-left:auto;color:var(--muted);flex:none}
+.task-alert{padding:4px 9px}
+.task-extra .task-frame{display:grid;width:100%;grid-template-columns:2.5ch minmax(0,1.3fr) minmax(0,1fr) 12px;gap:6px;text-align:left;padding:4px 9px;font:11.5px/18px var(--mono)}
+.task-frame span,.task-frame svg{color:var(--blue)}
+.task-frame b{font-weight:500}
+.task-frame span{text-align:right}
+.task-properties{padding:7px 9px;display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:4px;font:11.5px var(--mono);color:var(--muted);border-top:1px solid var(--border)}
+.task-extra .task-link{margin:2px 9px 4px}
+@container rtos (max-width:1040px){
+  .tasks-bar{gap:6px}
+  .tasks-body :is(td,th){padding-inline:6px}
+ 
+}
+/* The detail pane changes the available table width without resizing VS Code. */
+@container task-list (max-width:924px){
+  .tasks-body :is(td,th){padding-inline:5px}
+  .tasks-body :is(.task-name,.task-where){max-width:20cqw;min-width:94px}
+  .tasks-body .task-where .task-link{max-width:19cqw}
+  .tasks-body .task-name button{max-width:19cqw}
+  .tasks-body .stack-meter{min-width:128px}
+}
+@container task-list (max-width:805px){
+  .tasks-body table[data-table=tasks] :is(td,th):nth-last-child(2){display:none}
+}
+@container task-list (max-width:705px){
+  .tasks-body table[data-table=tasks] :is(td,th):nth-last-child(3){display:none}
+}
+@container task-list (max-width:578px){
+  .tasks-body .stack-meter{min-width:86px;font-size:10.5px}
+  .tasks-body .stack-meter small,.tasks-body .task-status small{display:none}
+  .tasks-body :is(.task-name,.task-where){min-width:82px}
+  .tasks-body :is(td,th){padding-inline:4px}
+}
+@container rtos (max-width:855px){
+  .tasks-bar{gap:4px;padding-inline:6px}
+  .task-content{flex-direction:column}
+  .task-extra{width:100%;max-height:52%;border-left:0;border-top:1px solid var(--border)}
+  #task-follow{font-size:0;gap:0;width:24px}
+  .task-extra .task-frame{grid-template-columns:3ch minmax(0,2fr) minmax(0,1fr) 14px}
+}
+@container rtos (max-width:605px){
+  .tasks-bar{flex-wrap:wrap;gap:4px;max-height:68px}
+  #task-stats{order:3}
+  #task-search{order:4;flex-basis:124px}
+  .tasks-body :is(td,th){padding-inline:5px}
+}
+@media(forced-colors:active){
+  .tasks-body .active td:first-child{border-left:2px solid Highlight}
+  .tasks-body tr.selected td{border-bottom-color:Highlight}
+}
+.tasks-body tr.recalled:focus-within{box-shadow:inset 2px 0 var(--blue);background:color-mix(in srgb,var(--blue) 13%,transparent)}

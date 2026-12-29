@@ -1,0 +1,55 @@
+/* An inspection of a single CPU value and its changes, never another bank. */
+#cpu-detail{display:flex;height:100%;min-height:0;min-width:0;font:12px/1.5 var(--vscode-font-family,sans-serif);container:cpu-detail / inline-size}
+#cpu-detail code,#cpu-detail .cpu-xor,#cpu-diff button,.cpu-bits,.cpu-field{font:12px/1.5 var(--mono)}
+#cpu-detail header{display:flex;align-items:center;gap:10px;padding:4px 10px;color:var(--muted);border-bottom:1px solid var(--border);background:var(--surface);min-height:31px}
+#cpu-diff{overflow:auto;flex:none;width:284px;border-right:1px solid var(--border)}
+#cpu-diff :is(header,button){display:grid;grid-template-columns:minmax(64px,1fr) 84px 84px;gap:5px;text-align:left;width:100%;align-items:center}
+#cpu-diff header{position:sticky;top:0;z-index:1}
+#cpu-diff button{min-height:24px;padding:2px 10px;justify-content:start;border-bottom:1px solid color-mix(in srgb,var(--border) 60%,transparent)}
+#cpu-diff button:hover{background:var(--hover)}
+#cpu-diff button[aria-pressed=true]{background:color-mix(in srgb,var(--blue) 12%,var(--bg));box-shadow:inset 2px 0 var(--blue)}
+#cpu-diff button span:nth-child(2),#cpu-diff p,.cpu-bits :is(small,em),.cpu-field :is(small,s),#cpu-detail .cpu-old{color:var(--muted)}
+#cpu-diff p{padding:10px}
+#cpu-diff button b,.cpu-xor,.cpu-bits .changed b,.cpu-field.changed b{color:var(--amber);font-weight:500}
+#cpu-reading{flex:1;min-width:0;display:flex;flex-direction:column}
+#cpu-reading .cpu-caption{flex-wrap:wrap;padding-block:3px;gap:4px 9px}
+#cpu-detail .cpu-caption b{font:600 12.5px var(--mono);color:var(--blue)}
+#cpu-detail .cpu-caption>code:not(.cpu-old),.cpu-bits .one b,.cpu-field b{color:var(--cyan)}
+#cpu-detail .cpu-actions{display:flex;align-items:center;margin-left:auto;gap:2px}
+#cpu-detail .cpu-actions button{width:23px;height:23px;padding:0}
+.cpu-data{overflow:auto;flex:1;min-height:0;padding:10px}
+.cpu-bits{display:flex;max-width:1120px;text-align:center;overflow:auto;gap:1px}
+.cpu-bits>span{flex:1;min-width:17px;background:var(--surface);padding:3px 0;border-bottom:2px solid var(--border)}
+.cpu-bits .cpu-key{min-width:29px;color:var(--muted);padding:3px 2px;font-variant-numeric:tabular-nums}
+.cpu-bits .cpu-key:not([data-first="0"]){display:none}
+.cpu-key div:last-child{font-size:11px}
+.cpu-bits>span.nibble{margin-left:4px}
+.cpu-bits>span.one{background:color-mix(in srgb,var(--cyan) 7%,var(--surface))}
+.cpu-bits>span.changed{border-color:var(--amber);background:color-mix(in srgb,var(--amber) 11%,var(--surface))}
+.cpu-bits :is(small,b,em){display:block;font-style:normal;font-weight:500}
+.cpu-bits small,.cpu-field small{font-size:10.5px}
+.cpu-bits em{font-size:11px}
+.cpu-fields{display:flex;flex-wrap:wrap;align-items:baseline;gap:5px 15px;margin:9px 0}
+.cpu-field{font-size:11.5px;overflow-wrap:anywhere}
+.cpu-field s{text-decoration:none}
+#cpu-detail .csr-summary{border-top:1px solid var(--border);border-bottom:none;gap:3px 12px;padding:6px 0}
+@container cpu-detail (max-width:965px){
+  #cpu-diff{width:248px}
+  #cpu-diff :is(header,button){font-size:11px;grid-template-columns:minmax(56px,1fr) 74px 74px;padding-inline:7px}
+  .cpu-bits{display:grid;grid-template-columns:auto repeat(16,minmax(15px,1fr));row-gap:4px}
+  .cpu-bits .cpu-key[data-first="16"]{display:block}
+  .cpu-bits span,.cpu-bits .cpu-key{padding:1px 0}
+  #cpu-detail .cpu-description{display:none}
+}
+@container cpu-detail (max-width:640px){
+  #cpu-diff{width:105px}
+  #cpu-diff :is(header,button){display:flex;flex-wrap:wrap;gap:1px;font-size:11px}
+  #cpu-diff span:not(:first-child){display:none}
+  #cpu-diff button{align-items:flex-start;flex-direction:column}
+  #cpu-detail .cpu-xor{display:none}
+}
+@container cpu-detail (max-width:455px){
+  .cpu-bits{grid-template-columns:auto repeat(8,minmax(16px,1fr))}
+  .cpu-bits .cpu-key[data-first]{display:block}
+}
+

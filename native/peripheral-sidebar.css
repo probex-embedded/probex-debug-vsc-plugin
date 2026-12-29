@@ -1,0 +1,69 @@
+/* The native Run and Debug pane provides title, splitters and collapse state. */
+*{box-sizing:border-box}
+:root{
+  color-scheme:light dark;
+  --dim:var(--vscode-descriptionForeground);
+  --mono:var(--vscode-editor-font-family,monospace);
+  --border:var(--vscode-panel-border);
+  --hover:var(--vscode-list-hoverBackground);
+}
+body{padding:0;margin:0;background:var(--vscode-sideBar-background);color:var(--vscode-sideBar-foreground,var(--vscode-foreground));font:12px/1.45 var(--vscode-font-family);overflow:hidden}
+[hidden]{display:none!important}
+main{width:100%;height:100vh;display:flex;flex-direction:column;min-height:0;container-type:inline-size}
+header,footer,label,button,.register{display:flex;align-items:center;min-width:0}
+button{background:none;border:0;padding:0;cursor:pointer;color:inherit;font:inherit;flex-shrink:0;height:22px}
+button:disabled{cursor:default}
+button:not(.entry){justify-content:center;width:22px;border-radius:3px}
+button:not(.entry):enabled:hover{background:var(--vscode-toolbar-hoverBackground)}
+button:focus-visible,label:focus-within{outline:1px solid var(--vscode-focusBorder);outline-offset:-1px}
+header{gap:3px;padding:4px 7px;flex:none}
+label{background:var(--vscode-input-background);border:1px solid var(--vscode-input-border,transparent);flex:1;height:24px;border-radius:2px;color:var(--dim);gap:5px;padding-inline:5px}
+label svg{flex:none}
+input{color:var(--vscode-input-foreground);width:100%;min-width:0;border:0;background:none;font:inherit;outline:none}
+input::placeholder{color:var(--vscode-input-placeholderForeground)}
+footer,#svd-group{background:var(--vscode-sideBar-background);color:var(--dim);font-size:11px;flex:none}
+footer{padding:0 6px 0 10px;gap:4px;white-space:nowrap;min-height:21px;border-top:1px solid var(--border)}
+footer button:disabled{opacity:.4}
+#svd-status{flex:1}
+#svd-group button{width:100%;padding:0 10px 0 6px;justify-content:start;gap:6px;font:12px var(--mono);color:var(--vscode-textLink-foreground)}
+#svd-group small{font-size:11px;color:var(--dim);margin-left:auto}
+#svd-message{color:var(--vscode-errorForeground);padding:2px 9px;max-height:38vh;overflow:auto;overflow-wrap:anywhere}
+#svd-tree{flex:1;overflow:auto;scrollbar-width:thin;min-height:0}
+#svd-tree p{color:var(--dim);padding:2px 10px;margin:4px 0;overflow-wrap:anywhere}
+#svd-tree .entry{height:23px;min-height:20px;text-align:left;padding:0 5px;gap:6px;font:12px var(--mono)}
+.entry span,footer span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.entry span{flex:1}
+.entry code{font:11.5px var(--mono);color:var(--dim)}
+.entry.group{width:100%;gap:4px}
+.group svg{color:var(--dim)}
+.group code{font-size:11px}
+.group small{min-width:25px;color:var(--dim);font:11px var(--vscode-font-family);text-align:right;margin-right:4px}
+.register{padding:0 5px 0 7px}
+.register>.entry{flex:1}
+.register .entry code{color:var(--vscode-debugTokenExpression-value,var(--vscode-foreground))}
+.register .changed{color:var(--vscode-editorWarning-foreground)!important}
+.register[aria-current=true]{background:var(--vscode-list-inactiveSelectionBackground);color:var(--vscode-list-inactiveSelectionForeground,inherit);box-shadow:inset 2px 0 var(--vscode-focusBorder)}
+.group:hover,.register:hover{background:var(--hover)}
+.register>button:not(.entry){color:var(--dim)}
+.register button:disabled{opacity:.5}
+@container(max-width:222px){.group code{display:none}.register{padding:0 2px}.register>.entry{padding-inline:4px}.entry code{font-size:11px}}
+@media(max-height:118px){footer:not(:has(button:not([hidden]))){display:none}}
+
+code{padding:0;background:none}
+@media(max-height:195px){
+  #svd-tree .entry,button{height:20px}
+  header{padding-block:2px}
+  label{height:22px}
+  footer{min-height:17px}
+  #svd-group button{height:18px}
+}
+
+.register{padding-left:4px}
+.register [data-svd=expand],.register .placeholder{width:15px;flex:none}
+.svd-children{margin:1px 5px 3px 11px;border-left:1px solid var(--vscode-tree-indentGuidesStroke,var(--border));padding-left:6px}
+.svd-brief{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;padding-inline:5px;font-size:11.5px;color:var(--dim);white-space:pre-wrap;overflow-wrap:anywhere}
+.entry.field{width:100%}
+.entry.field:hover{background:var(--hover)}
+.entry.field[aria-current=true]{color:var(--vscode-textLink-foreground);background:var(--vscode-list-inactiveSelectionBackground)}
+.field small{font:11px var(--mono);color:var(--dim)}
+.field code{max-width:44%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

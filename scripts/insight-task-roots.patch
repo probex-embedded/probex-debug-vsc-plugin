@@ -1,0 +1,31 @@
+--- a/debug_image.rs
++++ b/debug_image.rs
+@@ -1121,21 +1121,14 @@
+             };
+             (*size > 0 && ty != "code" && *addr != 0 && addr % 4 == 0).then_some(*addr)
+         });
+-        let mut roots = [
+-            ("pxCurrentTCB", self.freertos),
+-            (
+-                "rt_current_thread",
+-                self.symbols.contains_key("rt_schedule"),
+-            ),
+-            (
+-                "_tx_thread_current_ptr",
+-                self.symbols.contains_key("_tx_thread_created_ptr"),
+-            ),
+-            ("OSTCBCurPtr", self.symbols.contains_key("OSTickCtr")),
+-        ]
+-        .into_iter()
+-        .filter_map(|(name, kernel)| {
++        // Generated from the extension's shared kernel registry. Preserve
++        // Insight's STT_NOTYPE marker, which is absent from self.symbols.
++        let mut roots = TASK_ROOTS.iter().filter_map(|&(name, markers)| {
+             let (addr, ty, size) = self.symbols.get(name)?;
++            let kernel = markers.iter().any(|&marker| {
++                self.symbols.contains_key(marker)
++                    || (self.freertos && marker == "freertos_restore_context_from_stack")
++            });
+             (kernel && *size == 4 && ty != "code" && *addr != 0 && addr % 4 == 0).then_some(*addr)
+         })
+         .chain(zephyr)

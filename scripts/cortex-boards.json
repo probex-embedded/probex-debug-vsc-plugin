@@ -1,0 +1,10 @@
+[
+  {
+    "id": "board:rt-thread:titan-mini",
+    "name": "Titan Mini",
+    "aliases": ["Titan-Mini", "TitanMini", "RA8P1 Mini", "RT-Thread Titan Mini"],
+    "part": "R7KA8P1KFLCAC",
+    "device": "device:renesas:r7ka8p1kf",
+    "bootCore": "renesas:r7ka8p1kf:cpu0:ap0"
+  }
+]

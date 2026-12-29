@@ -1,0 +1,17 @@
+--- a/crates/probex-runtime/src/engine/handlers.rs
++++ b/crates/probex-runtime/src/engine/handlers.rs
+@@ -956,7 +956,13 @@
+                 "explicit memory editing requires a halted hart".into(),
+             )));
+         }
+-        let width = self.explicit_memory_width(method, addr, data.len());
++        // Use natural stores for narrow RAM edits. Keep the negotiated
++        // fast path for whole words and never widen a partial transfer.
++        let width = match (addr % 4, data.len() % 4) {
++            (0, 0) => self.explicit_memory_width(method, addr, data.len()),
++            (0 | 2, 0 | 2) if method != MemoryReadMethod::Abstract => 2,
++            _ => 1,
++        };
+         self.core_session
+             .write_memory_via(u64::from(addr), width, &data, method)
+             .map_err(SessionError::from)

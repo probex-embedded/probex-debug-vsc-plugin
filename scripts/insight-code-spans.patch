@@ -1,0 +1,139 @@
+--- a/src/engine/elfParser.ts
++++ b/src/engine/elfParser.ts
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: BSD-3-Clause
++import { codeRanges } from "probex-code-ranges";
+ import { parseRiscvIsaString } from './riscvIsa';
+ import {
+   CpuArchitecture,
+@@ -542,25 +543,10 @@
+   const execSections = sections.filter(
+     (s) => (s.flags & SHF_EXECINSTR) !== 0 && s.data.byteLength > 0
+   );
+-  const instructions = execSections.flatMap((sec) => {
+-    let data = sec.data;
+-    if (andes && sec.name === '.text' && symbols.some(s => s.name === '__fw_size__') &&
+-        symbols.some(s => s.name === '__fast_load_addr__')) {
+-      // HPM linker scripts append anonymous .rodata before named constants.
+-      // Require a sized final function, a code mapping and a following object.
+-      const local = symbols.filter(s => s.sectionIndex === sec.index);
+-      let end = sec.addr;
+-      for (const s of local) {
+-        if (s.type === 'FUNC' && s.size) end = Math.max(end, s.value + s.size);
+-      }
+-      if (end > sec.addr && local.some(s => s.type === 'NOTYPE' && s.name.startsWith('$x')) &&
+-          local.some(s => s.type === 'OBJECT' && s.value >= end && s.size) &&
+-          !local.some(s => s.value >= end && (s.type === 'FUNC' || s.name.startsWith('$x')))) {
+-        data = data.subarray(0, end - sec.addr);
+-      }
+-    }
+-    return disassembleCodeSection(data, sec.addr, architecture, littleEndian, symbols, undefined, andes);
+-  });
++  const instructions = execSections.flatMap((sec) => disassembleCodeSection(
++    sec.data, sec.addr, architecture, littleEndian, symbols, undefined, andes,
++    codeRanges(sec, symbols, architecture),
++  ));
+ 
+   // Parse DWARF .debug_line section if present (GCC / Clang -g ELFs)
+   const debugSectionData = (name: string): Uint8Array | undefined => {
+--- a/src/engine/disassembler.ts
++++ b/src/engine/disassembler.ts
+@@ -1,4 +1,6 @@
+ // SPDX-License-Identifier: BSD-3-Clause
++import { mapping } from "probex-code-ranges";
++import { thumbSpan } from "probex-thumb";
+ import {
+   CpuArchitecture,
+   DisasmInstruction,
+@@ -1030,12 +1032,12 @@
+   littleEndian: boolean,
+   symbols: ElfSymbol[],
+   maxInstructions = data.byteLength / 2,
+-  andes = false
++  andes = false,
++  spans = [[0, data.byteLength]]
+ ): DisasmInstruction[] {
+-  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+   const symMap = new Map<number, string>();
+   for (const sym of symbols) {
+-    if (architecture === 'RISCV_RV32' && /^\$(?:x(?:rv\d+.*)?|d)(?:\.|$)/.test(sym.name)) continue;
++    if (mapping(sym, architecture)) continue;
+     if (sym.name && (sym.value > 0 || (sym.type === 'FUNC' && sym.sectionIndex > 0)) && (sym.type === 'FUNC' || sym.type === 'NOTYPE')) {
+       // Mask LSB for ARM Thumb function symbols
+       const cleanAddr = architecture === 'ARM_CORTEX_M' ? (sym.value & ~1) >>> 0 : sym.value >>> 0;
+@@ -1046,38 +1048,42 @@
+   }
+ 
+   const instructions: DisasmInstruction[] = [];
+-  let offset = 0;
+-
+-  while (offset + 2 <= data.byteLength && instructions.length < maxInstructions) {
+-    const addr = (baseAddr + offset) >>> 0;
+-    let inst: DisasmInstruction;
+-
+-    if (architecture === 'ARM_CORTEX_M') {
+-      inst = decodeArmThumb(view, offset, addr, littleEndian, symMap);
+-    } else if (architecture === 'RISCV_RV32') {
+-      inst = decodeRiscv32(view, offset, addr, littleEndian, symMap, andes);
+-    } else {
+-      const size = offset + 4 <= data.byteLength ? 4 : 2;
+-      const slice = new Uint8Array(data.buffer, data.byteOffset + offset, size);
+-      const val = size === 4 ? view.getUint32(offset, littleEndian) : view.getUint16(offset, littleEndian);
+-      inst = {
+-        address: addr,
+-        bytes: slice,
+-        bytesHex: bytesToHex(slice),
+-        size: size as 2 | 4,
+-        mnemonic: size === 4 ? '.word' : '.hword',
+-        operands: `0x${val.toString(16).padStart(size * 2, '0')}`,
+-      };
+-    }
+-
+-    const label = symMap.get(addr);
+-    if (label) {
+-      inst.symbolLabel = label;
+-    }
+-
+-    instructions.push(inst);
+-    offset += inst.size;
+-  }
+-
++  for (const [first, limit] of spans) {
++    // Keep absolute offsets and bound reads at every literal pool.
++    const view = new DataView(data.buffer, data.byteOffset, limit);
++    const thumb = architecture === 'ARM_CORTEX_M' ? thumbSpan(ARM_REGS, ARM_COND, symMap) : null;
++    let offset = first;
++    while (offset + 2 <= limit && instructions.length < maxInstructions) {
++      const addr = (baseAddr + offset) >>> 0;
++      let inst: DisasmInstruction;
++
++      if (architecture === 'ARM_CORTEX_M') {
++        inst = decodeArmThumb(view, offset, addr, littleEndian, symMap);
++        thumb!(inst, view.getUint16(offset, littleEndian), inst.size === 4 ? view.getUint16(offset + 2, littleEndian) : 0);
++      } else if (architecture === 'RISCV_RV32') {
++        inst = decodeRiscv32(view, offset, addr, littleEndian, symMap, andes);
++      } else {
++        const size = offset + 4 <= limit ? 4 : 2;
++        const slice = new Uint8Array(data.buffer, data.byteOffset + offset, size);
++        const val = size === 4 ? view.getUint32(offset, littleEndian) : view.getUint16(offset, littleEndian);
++        inst = {
++          address: addr,
++          bytes: slice,
++          bytesHex: bytesToHex(slice),
++          size: size as 2 | 4,
++          mnemonic: size === 4 ? '.word' : '.hword',
++          operands: `0x${val.toString(16).padStart(size * 2, '0')}`,
++        };
++      }
++
++      const label = symMap.get(addr);
++      if (label) {
++        inst.symbolLabel = label;
++      }
++
++      instructions.push(inst);
++      offset += inst.size;
++    }
++  }
+   return instructions;
+ }

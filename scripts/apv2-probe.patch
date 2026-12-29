@@ -1,0 +1,156 @@
+--- a/crates/probex-cortex-points/src/adaptive.rs
++++ b/crates/probex-cortex-points/src/adaptive.rs
+@@ -8,6 +8,9 @@
+         arm.native_point(op)
+     }
+     pub(super) fn claim(&mut self, wire: &mut dyn CortexWire, addr: u32) -> Result<(), String> {
++        self.try_claim(wire, addr)?.then_some(()).ok_or_else(|| "No free FPB slot".into())
++    }
++    pub(super) fn try_claim(&mut self, wire: &mut dyn CortexWire, addr: u32) -> Result<bool, String> {
+         self.uncertain = true;
+         let r = self.point_command(wire,
+                 Op::Install {
+@@ -17,6 +20,12 @@
+                 },
+             )
+             .map_err(|e| e.to_string())?;
++        if r.status == FirmwareStatus::ResourceConflict && r.cleanup == FirmwareStatus::Ok
++            && r.detail == 0xff00 && r.core.is_some_and(|c| c.halted && !c.reset_sticky)
++        {
++            self.uncertain = false;
++            return Ok(false);
++        }
+         if r.token != 0 && r.point_slot().is_some() {
+             self.tokens.insert(addr, r.token);
+         }
+@@ -27,7 +36,7 @@
+         {
+             return Err(format!("Unconfirmed automatic FPB install: {r:?}"));
+         }
+-        Ok(())
++        Ok(true)
+     }
+     pub(super) fn release(&mut self, wire: &mut dyn CortexWire, addr: u32) -> Result<(), String> {
+         let point_id = *self.tokens.get(&addr).ok_or("Missing owned FPB token")?;
+--- a/crates/probex-cortex-points/src/lib.rs
++++ b/crates/probex-cortex-points/src/lib.rs
+@@ -132,9 +132,7 @@
+             if step.identity.is_some() {
+                 break;
+             }
+-            for addr in step.reads {
+-                values.push(arm.word(addr)?);
+-            }
++            values.extend(arm.patch_words(&step.reads)?);
+         }
+         let checks = values.try_into().map_err(|_| "Incomplete Flash probe")?;
+         let base = sector_base(g.part, address);
+@@ -207,10 +205,18 @@
+             if !arm.halted()? {
+                 return Err("Halt before automatic placement".into());
+             }
+-            in_view(&mut arm, self.g.part, |arm| probex_cortex::cortex_points::free_fpb(|a| arm.word(a)).map(|n| n != 0))?
++            if arm.reports_fpb_full()? {
++                None
++            } else {
++                Some(in_view(&mut arm, self.g.part, |arm| probex_cortex::cortex_points::free_fpb(|a| arm.word(a)).map(|n| n != 0))?)
++            }
++        };
++        let installed = match hw {
++            None => self.try_claim(wire, pc)?,
++            Some(true) => { self.claim(wire, pc)?; true }
++            Some(false) => false,
+         };
+-        if hw {
+-            self.claim(wire, pc)?;
++        if installed {
+             self.uncertain = false;
+         } else {
+             self.edit(wire, pc, true)?;
+--- a/third_party/probex-backend/crates/probex-cortex/src/debug_context.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/debug_context.rs
+@@ -477,6 +477,12 @@
+             return self.write(address, bytes);
+         }
+ 
++        if self.wire.arm_apv2_mem_write(self.clock, base, address, bytes)
++            .map_err(|e| self.wire_error(e))?.is_some()
++        {
++            return Ok(());
++        }
++
+         // ProbeX raw SWD transfers share a packet budget. Size the packet
+         // before touching the AP. A failed write must never be replayed.
+         let dp = |offset, value| ArmDapBatchOp::Transfer {
+--- a/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
+@@ -1186,6 +1186,11 @@
+         self.wire.arm_native_capabilities().map_err(error)
+     }
+ 
++    pub fn reports_fpb_full(&mut self) -> Result<bool, String> {
++        Ok(self.native_points_supported()? && self.native_capabilities()?
++            .is_some_and(|caps| caps.supports_fpb_full()))
++    }
++
+     pub fn native_points_supported(&mut self) -> Result<bool, String> {
+         let required = (1 << 7) | (1 << 8);
+         Ok(self.native_capabilities()?.is_some_and(|caps| {
+@@ -2436,7 +2442,7 @@
+     // Ordered SCB samples within one probe step. Keep repeated addresses
+     // (including read-to-clear status) and never retry a partial batch.
+     #[cfg(feature = "bundled-catalog")]
+-    pub(crate) fn patch_words(&mut self, addresses: &[u32]) -> Result<Vec<u32>, String> {
++    pub fn patch_words(&mut self, addresses: &[u32]) -> Result<Vec<u32>, String> {
+         let Some(ap) = self.dfp_ports.apv2 else {
+             return addresses.iter().map(|&a| self.word(a)).collect();
+         };
+@@ -2833,8 +2839,19 @@
+                 return Err("Lost halt before debug FLM resume".into());
+             }
+         }
++        // The FLM timeout remains the loader's. Each native WAIT is only
++        // a transport slice and preserves read-to-clear reset observations.
++        let wait_ms = if reset.is_some() && self.dfp_ports.apv2.is_some() {
++            self.wire.arm_native_capabilities().map_err(error)?
++                .filter(|c| c.actions & (1 << 15) != 0 && c.actions & (1 << 5) != 0)
++                .map(|c| u16::from(c.max_wait_ms)).unwrap_or(0)
++        } else { 0 };
++        let mut first = None;
+         let reset_seen = if self.dfp_ports.apv2.is_some() {
+             if let Some(stop) = self.apv2_core(Apv2Action::Resume)? {
++                if wait_ms != 0 {
++                    first = Some(stop.core.dhcsr);
++                }
+                 stop.core.reset_sticky
+             } else {
+                 self.write_word(DFSR, 0x1f)?;
+@@ -2855,5 +2872,16 @@
+         loop {
+-            let dhcsr = self.word(DHCSR)?;
++            let dhcsr = if let Some(initial) = first.take() {
++                initial
++            } else if wait_ms != 0 {
++                let left = until.saturating_duration_since(Instant::now()).as_millis();
++                let slice = left.clamp(1, u128::from(wait_ms)) as u16;
++                match self.apv2_core(Apv2Action::Wait { after: 0, wait_ms: slice })? {
++                    Some(stop) => stop.core.dhcsr,
++                    None => self.word(DHCSR)?,
++                }
++            } else {
++                self.word(DHCSR)?
++            };
+             if let Some(flag) = reset.filter(|_| dhcsr & (1 << 25) != 0) {
+                 flag.set(true);
+                 return Err("Reset during debug FLM call".into());
+@@ -2890,7 +2918,9 @@
+             if Instant::now() >= until {
+                 return Err(format!("Flashloader entry +{entry:#x} timed out"));
+             }
+-            thread::sleep(Duration::from_millis(1));
++            if wait_ms == 0 {
++                thread::sleep(Duration::from_millis(1));
++            }
+         }
+     }
+ 
