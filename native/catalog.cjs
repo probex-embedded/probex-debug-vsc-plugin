@@ -41,19 +41,32 @@ function boardMemoryMap(key,selection) {
 // matching page and the selected core's map. A board and its bare chip are
 // distinct results even if both have the same part number.
 let index;
-function searchTargets(query,limit=40){
-  const words=String(query??"").toLowerCase().trim().split(/\s+/).filter(Boolean);
-  if(!words.length)return {total:0,rows:[]};
+function targetIndex(){
   index??=Object.values(providers).flatMap(p=>p.entries?.()??p.boards).map(t=>{
     const cores=[...new Set(t.cores.map(c=>c.name??c.isa))].join(" / ");
     const names=[t.name,t.board,t.chip,t.part,...(t.aliases??[])].filter(Boolean).map(s=>String(s).toLowerCase());
     const text=[...names,t.family,t.vendor,cores,t.id].join(" ").toLowerCase();
     return {id:t.board??t.id,name:t.name,vendor:t.vendor,chip:t.chip,cores,names,text};
   });
+  return index;
+}
+function targetVendors(){
+  return [...new Set(targetIndex().map(r=>r.vendor))].sort((a,b)=>a.localeCompare(b));
+}
+function vendorTargets(vendor){
+  const rows=targetIndex().filter(r=>r.vendor===vendor);
+  const list=items=>items.map(r=>({id:r.id,label:r.name??r.chip,
+    description:[r.name && r.chip,r.cores].filter(Boolean).join(" · ")}))
+    .sort((a,b)=>a.label.localeCompare(b.label));
+  return {chip:list(rows.filter(r=>!r.name)),board:list(rows.filter(r=>r.name))};
+}
+function searchTargets(query,limit=40){
+  const words=String(query??"").toLowerCase().trim().split(/\s+/).filter(Boolean);
+  if(!words.length)return {total:0,rows:[]};
   const best=[],exactCores=[],rest=[];
   let total=0;
   const phrase=words.join(" ");
-  for(const row of index){
+  for(const row of targetIndex()){
     if(!words.every(w=>row.text.includes(w)))continue;
     total++;
     const list=row.names.includes(phrase)?best:
@@ -70,5 +83,5 @@ function targetModes(device){
   return {attach:modes.some(c=>c.attach),launch:modes.some(c=>c.launch),
     ram:modes.some(c=>c.ram),flash:modes.some(c=>c.flash.length)};
 }
-module.exports={targetModes,boards,findTarget,chooseCore,capabilities,boardMemoryMap,searchTargets};
+module.exports={targetVendors,vendorTargets,targetModes,boards,findTarget,chooseCore,capabilities,boardMemoryMap,searchTargets};
 

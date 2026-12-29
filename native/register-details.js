@@ -85,7 +85,7 @@ else window.registerDetails=(()=>{
     const {key,now,before,bank,value,old,delta,fields,changes,title,notes,bits,running}=view;
     selected=key;
     const alias=title(key);
-    const caption=(running?pxText("上次停机"):pxText("当前"))+" #"+now.stop;
+    const caption=(running || state.cpu?.target.archived?pxText("上次停机"):pxText("当前"))+" #"+now.stop;
     const prior=before?pxText("对照 #{0}",before.stop):"";
     const previous=old!=null;
     const parts=[pxText.message("寄存器 #{0}",now.stop),alias+" = "+hex(value)+" ("+value+")",

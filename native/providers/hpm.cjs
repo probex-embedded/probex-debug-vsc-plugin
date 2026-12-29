@@ -10,13 +10,13 @@ const {
 
 // A board selects the package, populated Flash and loader options together.
 // Never infer the board from IDCODE, which can be shared across targets.
-const boards = CHIP_DATABASE
-  .filter(device => device.category === "board" && device.vendor === "HPMicro")
+const targets = CHIP_DATABASE
+  .filter(device => ["chip","board"].includes(device.category) && device.vendor === "HPMicro")
   .map(device => {
     const profile=targetProfile(device.id);
     const clockMHz=device.defaultClockHz/1e6;
     return {
-      provider:"hpm",vendor:device.vendor,name:device.id.toUpperCase(),board:device.id, chip:device.basePart, part:catalog[device.socId].part,
+      provider:"hpm",vendor:device.vendor,name:device.category==="board"?device.id.toUpperCase():undefined,board:device.id, chip:device.category==="board"?device.basePart:device.name, part:catalog[device.socId].part,
       idcode:profile.idcode, family:device.family, core:device.core, arch:device.arch,
       isa:device.core.split(" ")[0], extensions:device.riscvIsa.split("_").slice(1),
       cores:profile.cores.map(([hart])=>({id:"hart"+hart,label:"Hart "+hart,hart,machine:243,
@@ -52,5 +52,7 @@ function memory(device,{hart}){
   return {hart,memoryMap,xpiBanks:xpiBanks.map(bank=>({...bank}))};
 }
 
-module.exports={boards,memory};
+const boards=targets.filter(t=>t.name);
+const byId=new Map(targets.map(t=>[t.board,t]));
+module.exports={boards,memory,entries:()=>targets,describe:id=>byId.get(id)};
 

@@ -68,7 +68,7 @@ exports.activate = function activate(context) {
   const command=(name,fn)=>context.subscriptions.push(commands.registerCommand("probex."+name,
     async (...args)=>{
       if(!workspace.isTrusted && !["offline","insight","savedRegisters"].includes(name))return;
-      try{return await fn(...args)}catch(e){win.showErrorMessage(e.message)}
+      try{return await fn(...args)}catch(e){if(!(e instanceof vscode.CancellationError))win.showErrorMessage(e.message)}
     }));
   const running=()=>current && current.session.phase!=="detached";
   const root=elfPath=>{
@@ -76,6 +76,54 @@ exports.activate = function activate(context) {
     return (uri && workspace.getWorkspaceFolder(uri)) ?? workspace.workspaceFolders?.[0];
   };
 
+  let selectedProject,shownProject,history,previewRevision=0;
+  const stopPackets=new WeakMap();
+  function clearHistory(){
+    if(history?.cpu){
+      commands.executeCommand("setContext","probex.lastCpu",false);
+      views.send("registers",{type:"end"});
+    }
+    history=null;
+  }
+  const projects=require("./native/projects.cjs").createProjects(vscode,context,refreshProject);
+  function sdkLaunch(folder){
+    const match=folder && projects.active(folder);
+    return match?.provider.ownsLaunch?.(folder)?match.provider:undefined;
+  }
+  function refreshProject(){
+    const folder=root();
+    selectedProject=projects.active(folder)?.project;
+    commands.executeCommand("setContext","probex.projectLaunch",!!sdkLaunch(folder));
+    if(running() || creating)return updateStatus();
+    const previous=shownProject;
+    shownProject=selectedProject;
+    if(previous && !link.target?.offline && (!selectedProject ||
+        ["source","board","coreId","memory","buildType","root","toolchain","variant"].some(k=>previous[k]!==selectedProject[k]))){
+      const version=++previewRevision;
+      clearHistory();
+      if(link.target?.hardware){
+        link.clear();
+        commands.executeCommand("setContext","probex.hasImage",false);
+      }
+      views.send("tools",{type:"end"});
+      if(selectedProject && previous.source!==selectedProject.source){
+        require("./native/projects.cjs").entrySource(vscode,selectedProject).then(file=>{
+          if(!file || version!==previewRevision || running() || creating || link.target?.offline)return;
+          return win.showTextDocument(Uri.file(file),{preview:true,preserveFocus:true,viewColumn:vscode.ViewColumn.One});
+        }).catch(e=>console.warn("ProbeX source preview:",e.message));
+      }
+    }
+    const target=link.target;
+    const chip=target?.plan?.chip??(selectedProject && findTarget(selectedProject.board)?.chip);
+    commands.executeCommand("setContext","probex.hasPeripheralTarget",!!chip);
+    peripherals.preview(chip,target?.plan,target?.svdFile);
+    updateStatus();
+    navigatorState();
+  }
+  function projectLabel(){
+    const p=selectedProject;
+    return p && [p.label||path.basename(p.source),p.board,p.memory,p.buildType].filter(Boolean).join(" · ");
+  }
   function updateStatus() {
     const t=link.target;
     if(!workspace.isTrusted && !t?.offline){languageStatus.hide();return status.hide()}
@@ -84,6 +132,11 @@ exports.activate = function activate(context) {
     const lost=t && !running() && current?.target===t && current.session.connectionError;
     status.backgroundColor=lost?new vscode.ThemeColor("statusBarItem.warningBackground"):undefined;
     status.command=lost && lastAttach?"probex.reattach":"probex.preview";
+    if(selectedProject && !running() && !lost && !t?.offline){
+      status.text="$(circuit-board) ProbeX · "+selectedProject.board;
+      status.tooltip=projectLabel()+"\n"+pxText("选择探针、设备和 ELF");
+      return status.show();
+    }
     if(t?.offline){
       status.text="$(file-binary) "+[t.image.name,t.chip,t.plan&&t.core,t.access,pxText("离线")].filter(Boolean).join(" · ");
       status.tooltip=[t.image.isa,workspace.isTrusted?pxText("配置探针、设备与 ELF"):pxText("离线查看其他 ELF")].join("\n");
@@ -91,12 +144,23 @@ exports.activate = function activate(context) {
       status.show();
       return;
     }
-    const mode=!t?"":t.offline?pxText("离线"):lost?pxText("连接中断"):!running()?pxText("已分离"):t.hardware?(t.request==="attach"?pxText("仅附加"):pxText("调试中"))+" · "+t.probe.address:t.local?pxText("镜像预览"):
-      (t.request==="attach"?pxText("附加"):pxText("启动"))+pxText(" · 模拟");
-    status.text=t?"$(circuit-board) "+t.probe.name+" · "+t.core+" · "+t.access+"   "+mode:
-      pxText("$(settings-gear) ProbeX · 选择探针");
+    if(t?.hardware && running()){
+      const phase=current.session.phase;
+      const mode=phase==="paused"?pxText("已暂停"):phase==="running"?pxText("运行中"):pxText("仅附加");
+      const probe=/^ProbeX\b/i.test(t.probe.name)?t.probe.name:"ProbeX · "+t.probe.name;
+      const target=[t.plan?.chip||t.core,t.access].filter(Boolean).join(" ");
+      status.text="$(debug-alt) "+[probe,target,t.link+" "+t.clock+" MHz",mode].join(" · ");
+    }else if(t){
+      const mode=lost?pxText("连接中断"):!running()?pxText("已分离"):t.local?pxText("镜像预览"):
+        (t.request==="attach"?pxText("附加"):pxText("启动"))+pxText(" · 模拟");
+      status.text="$(circuit-board) "+t.probe.name+" · "+t.core+" · "+t.access+"   "+mode;
+    }else status.text=pxText("$(settings-gear) ProbeX · 选择探针");
     status.tooltip=t?[t.probe.name+"  "+t.probe.address,t.board+"  "+t.link+"  "+t.clock+" MHz",
       t.image.name?t.image.name:pxText("未加载 ELF"),t.image.isa,lost && lastAttach?pxText("重新附加，不自动采集"):pxText("更换探针、设备或 ELF")].join("\n"):pxText("选择探针、设备和 ELF");
+    const config=debugSession?.configuration;
+    if(running() && selectedProject && config?.projectProvider &&
+        config.projectSelection!==require("./native/projects.cjs").selectionKey(config.projectProvider,selectedProject))
+      status.tooltip+="\n"+pxText("下次启动：{0}",projectLabel());
     status.show();
   }
 
@@ -114,7 +178,7 @@ exports.activate = function activate(context) {
       views.send("ai",{type:"browsing",position:browsing()});
     }
     if(!views.targetReady)return;
-    if(!running())return views.send("target",{type:"end",lastAttach:lastAttach?.summary});
+    if(!running())return views.send("target",{type:"end",lastAttach:lastAttach?.summary,project:projectLabel()});
     if(full)views.send("target",catalog(current.target,workspace));
     views.send("target",sidebarState(current,link.focus));
   }
@@ -125,10 +189,17 @@ exports.activate = function activate(context) {
   function toolsState() {
     for(const update of memoryEditors)update();
     navigatorState();
-    if(!running()) return views.broadcast({type:"end"});
+    if(!running()){
+      views.broadcast({type:"end"},history?.cpu);
+      if(history)views.send("tools",history);
+      return;
+    }
     const s=current.session;
+    const packet=snapshot(current,false),cpu=registerState(current);
+    if(current.target.hardware && s.phase==="paused" && !s.scene.refreshError)
+      stopPackets.set(current,{generation:s.generation,packet,cpu});
     return views.broadcast({type:"state",chatAvailable,browsing:browsing(),target:current.target.summary,scene:s.scene,identity:s.identity,instruments:instrumentView(current.live?.data,current),
-      reason:s.reason,owner:s.owner,canPropose:current.canApprove,plan,snapshot:snapshot(current,false),log:s.log.slice(0,12)},registerState(current));
+      reason:s.reason,owner:s.owner,canPropose:current.canApprove,plan,snapshot:packet,log:s.log.slice(0,12)},cpu);
   }
 
   async function present(target) {
@@ -137,8 +208,13 @@ exports.activate = function activate(context) {
     if(!valid()) return;
     const addr=target.offline?link.focus:current.session.scene.pc;
     if(!target.offline){
-      const debugging=target.hardware && target.request==="launch";
-      await views.showSession(target.local?null:target.image.empty?"memory":debugging?"watch":"scope");
+      let tab=target.local?null:target.image.empty?"memory":"scope";
+      if(target.hardware && target.request==="launch" && !target.image.empty){
+        const hasWatch=current.live?.data.watch?.variables?.length;
+        const hasValues=Object.keys(current.session.scene.variables??{}).length;
+        tab=hasWatch?"watch":hasValues?"variables":"protocol";
+      }
+      await views.showSession(tab);
     }
     if(!valid() || target.image.empty)return;
     await link.reveal(addr,false,false);
@@ -185,13 +261,16 @@ exports.activate = function activate(context) {
     }
     if(first || s.phase==="detached"){
       commands.executeCommand("setContext","probex.hasSession",paused||attached||s.phase==="running");
-      commands.executeCommand("setContext","probex.hasCpu",!t.local && s.phase!=="detached");
+      if(s.phase!=="detached")commands.executeCommand("setContext","probex.hasCpu",!t.local);
       commands.executeCommand("setContext","probex.live",!!t.hardware && s.phase!=="detached");
     }
     if(first && (paused || attached || s.phase==="running")){
       const entry=sessions.get(debugSession?.id);
       const returning=entry?.presented;
       if(entry)entry.presented=true;
+      clearHistory();
+      ++previewRevision;
+      if(!returning && entry)projects.remember(entry.session.configuration,t,entry.session.workspaceFolder).catch(reportBuild);
       const choice=attachChoice(t,s,debugSession?.configuration.remember);
       lastAttach=choice && {choice,summary:{generation:t.generation,probe:choice.probe,board:t.plan?.name??t.plan?.chip??t.board,
         core:t.access,file:t.image.name}};
@@ -204,6 +283,29 @@ exports.activate = function activate(context) {
       if(!returning)present(t).catch(e=>win.showErrorMessage(e.message));
     }
     if(s.phase==="detached"){
+      if(t.plan?.chip){
+        commands.executeCommand("setContext","probex.hasPeripheralTarget",true);
+        peripherals.preview(t.plan.chip,t.plan,t.svdFile);
+      }
+      const last=stopPackets.get(adapter);
+      if(last && last.generation===s.generation){
+        stopPackets.delete(adapter);
+        try{
+          const packet=JSON.parse(last.packet);
+          packet.instruments=adapter.live?.data;
+          history=require("./native/archive.cjs").savedScene(packet);
+          if(history){
+            history.transient=true;
+            if(last.cpu.reading){
+              history.cpu=last.cpu;
+              history.cpu.target.archived=true;
+              history.scene.generation=last.generation;
+              commands.executeCommand("setContext","probex.lastCpu",true);
+            }
+          }
+        }catch(e){console.warn("ProbeX last stop:",e.message)}
+      }
+      commands.executeCommand("setContext","probex.hasCpu",false);
       if(t.hardware && s.connectionError){
         // The USB loss can surface on a child first. Reconnect the original
         // controller and only the peers which actually joined this session.
@@ -227,7 +329,7 @@ exports.activate = function activate(context) {
     if(link.target===t) link.state(moved?true:null,moved?s.scene.pc:null);
     toolsState();
     peripherals.publish();
-    updateStatus();
+    if(s.phase==="detached")refreshProject();else updateStatus();
   }
 
   const activeHardware=()=>running() && current.ready && current.target.hardware;
@@ -242,12 +344,12 @@ exports.activate = function activate(context) {
       editor.document.getWordRangeAtPosition(editor.selection.active,/[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[\d+\])*/):editor.selection;
     if(range)return editor.document.getText(range).trim();
   };
-  // Scope selections belong to a workspace, probe, board, hart and ELF.
+  // SDK projects can share an ELF output path or move between build trees.
   // Never restore the old setup page's implicitly chosen samples.
   const {selectNames}=require("./native/channel-picker.cjs");
   const {MAX_CHANNELS,MAX_WATCHES}=require("./native/signals.cjs");
   const storedBoard=t=>t.plan?.dfp?[t.plan.dfp,t.plan.chip]:t.board;
-  const channelKey=(t,watch=false)=>(watch?"probex.watch.":"probex.scope.")+JSON.stringify([t.probe.address,storedBoard(t),t.coreId,t.elfPath]);
+  const channelKey=(t,watch=false)=>(watch?"probex.watch.":"probex.scope.")+JSON.stringify(t.projectKey?[t.projectKey,storedBoard(t),t.coreId]:[t.probe.address,storedBoard(t),t.coreId,t.elfPath]);
   async function chooseSignals(symbol,tab="scope") {
     if(!activeHardware())return;
     const adapter=current,t=adapter.target;
@@ -363,8 +465,16 @@ exports.activate = function activate(context) {
     if(kind==="peripherals" || kind==="tools" && ["citePeripheral","readPeripheral","exampleRegister","selectedPeripheralField"].includes(type))
       return peripherals.receive(message);
     if(kind==="registers"){
-      if(type==="ready")return views.send("registers",running()?registerState(current):{type:"end"});
-      if(!running() || !current.ready || current.target.local || message.generation!==current.session.generation || message.stop!==current.session.stop)return;
+      if(type==="ready")return views.send("registers",running()?registerState(current):history?.cpu??{type:"end"});
+      if(!running()){
+        const saved=history?.cpu?.reading;
+        if(!saved || message.generation!==saved.session || message.stop!==saved.stop)return;
+        if(type==="copy" && typeof message.text==="string")return vscode.env.clipboard.writeText(message.text);
+        if(type==="inspectRegister" && (message.name==null || Object.hasOwn(saved.registers,message.name)))
+          return views.inspectRegister(message.name,saved.session,saved.stop);
+        return;
+      }
+      if(!current.ready || current.target.local || message.generation!==current.session.generation || message.stop!==current.session.stop)return;
       if(type==="inspectRegister"){
         const bank=registerState(current).reading?.registers;
         if(!bank || message.name!=null && !Object.hasOwn(bank,message.name))return;
@@ -373,7 +483,7 @@ exports.activate = function activate(context) {
       if(!["copy","evidence","go"].includes(type))return;
     }
     if(kind==="tools" && type==="selectedRegister"){
-      if(running() && message.generation===current.session.generation)
+      if(message.generation!=null && message.generation===(running()?current.session.generation:history?.cpu?.current.session))
         return views.send("registers",{type:"selectedRegister",name:message.name,generation:message.generation,reveal:message.reveal});
       return;
     }
@@ -509,7 +619,20 @@ exports.activate = function activate(context) {
       if(f && f.id===message.id)return require("./native/exports.cjs").exportWindow(vscode,t,f);
       return;
     }
-    if(t.hardware && ["readRam","readTasks","sendRtt","readRtt","startRtt","stopRtt","selectRtt","peekRtt","clearRtt","sample","stopSample","citeWindow","watchOnce","watchStart","watchStop","watchReset"].includes(type))
+    if(t.hardware && type==="selectRtt" && activeHardware() && current.target===t){
+      const adapter=current;
+      await adapter.instrument(message);
+      if(adapter.target!==t || adapter!==current || debugSession?.configuration.remember===false)return;
+      const rtt=adapter.live.data.rtt,dir=message.direction;
+      if(!["up","down"].includes(dir) || rtt[dir+"Channel"]!==message.index)return;
+      const channel=rtt.channels?.[dir]?.find(c=>c.index===message.index);
+      if(channel){
+        t.rttPreferences={...t.rttPreferences,[dir]:{index:channel.index,name:channel.name}};
+        await context.workspaceState.update(channelKey(t)+".rtt",t.rttPreferences);
+      }
+      return;
+    }
+    if(t.hardware && ["readRam","readTasks","sendRtt","readRtt","startRtt","stopRtt","peekRtt","clearRtt","sample","stopSample","citeWindow","watchOnce","watchStart","watchStop","watchReset"].includes(type))
       return current.instrument(message);
     if(type==="open") {
       const row=t.image.instructions.find(i=>(i.file===message.file || (!t.local && i.file?.endsWith("/"+message.file))) && i.line===message.line);
@@ -539,6 +662,11 @@ exports.activate = function activate(context) {
           if(config[key])scripts[key]=require("./native/init-script.cjs").prepare(await fs.readFile(config[key],"utf8"),key);
         }
       }
+      if(config.probe && !config.probeFirmware?.capabilities){
+        const shared=running() && current.target.probe.address===config.probe?current.target:undefined;
+        const probeFirmware=shared?shared.probe.firmware:await require("./native/hardware.cjs").firmwareInfo(config.probe);
+        config={...config,probeFirmware,debugInterface:config.debugInterface??shared?.connection.transport};
+      }
       const t=await prepareHardwareTarget(config,folder,++generation);
       try{
         Object.assign(t,scripts);
@@ -548,7 +676,11 @@ exports.activate = function activate(context) {
         t.catchFaults=config.catchFaults===true && t.request==="launch" && t.driver==="cortex-swd";
         if(t.request==="launch" && config.secondaryCores?.length)
           t.secondaryCores=await require("./native/secondary.cjs").prepare(t,config.secondaryCores);
+        t.projectKey=config.projectConnectionKey;
         const key=channelKey(t),saved=context.workspaceState.get(key);
+        t.rttPreferences=config.remember===false?undefined:context.workspaceState.get(key+".rtt");
+        if(config.remember===false && context.workspaceState.get(key+".rtt"))
+          await context.workspaceState.update(key+".rtt",undefined);
         t.svdFile=config.svdFile || (config.remember!==false?context.workspaceState.get(svdKey(t)):undefined);
         t.scopeSettings=context.workspaceState.get(key+".settings");
         if(config.remember===false){
@@ -594,7 +726,11 @@ exports.activate = function activate(context) {
     const t=await makeTarget({...config,request:"offline"},root(config.imageUri?Uri.parse(config.imageUri).fsPath:undefined));
     if(t.generation!==generation || running()) return;
     offlineWatcher?.dispose();
+    clearHistory();
+    views.send("tools",{type:"end"});
     link.attach(t,null);
+    commands.executeCommand("setContext","probex.hasPeripheralTarget",!!t.plan?.chip);
+    peripherals.preview(t.plan?.chip,t.plan,t.svdFile);
     const uri=config.imageUri && Uri.parse(config.imageUri);
     if(uri?.scheme==="file")offlineWatcher=watchElf(uri.fsPath,async()=>{
       if(!running() && link.target===t)await offline(config);
@@ -645,14 +781,21 @@ exports.activate = function activate(context) {
     const core=findTarget(t.board)?.cores.find(c=>c.driver===t.driver && capabilities(c).attach && !occupied.includes(c.ap));
     const next=(!options.request || options.request==="attach") && !options.board && !options.probe && core;
     return {...options,...(next && {request:"attach",board:t.board,coreId:next.id,clockMHz:t.clock,probe:t.probe.address}),
-      connected:{probe:t.probe,board:t.board,clockMHz:t.clock,aps:occupied}};
+      connected:{probe:t.probe,debugInterface:t.connection.transport,board:t.board,clockMHz:t.clock,aps:occupied}};
   }
   const setupOptions=config=>({request:config.request,probe:config.probe,board:config.board,hart:config.hart,coreId:config.coreId,
-    clockMHz:config.clockMHz,imageUri:config.imageUri,connectUnderReset:config.connectUnderReset});
+    debugInterface:config.debugInterface,clockMHz:config.clockMHz,imageUri:config.imageUri,connectUnderReset:config.connectUnderReset});
   const provider={
     async resolveDebugConfiguration(folder,config) {
       if(!workspace.isTrusted) return null;
       if(running() && (current.target.driver!=="cortex-swd" || config.request!=="attach"))return null;
+      if(!running() && !config.request && !config.name && !config.board && !config.elf && !config.elfPath &&
+          !config.probe && !config.profile && !config.projectProvider && !config.cmsisPack && folder)
+        config=await projects.preferred(folder)??config;
+      if(config.projectProvider || config.hpmSdkExplorer){
+        config=await projects.resolve(folder,{...config,projectProvider:config.projectProvider||"hpm-sdk"});
+        refreshProject();
+      }
       if(!development)delete config.profile;
       if(!running() && !config.board && !config.profile && !config.elf && !config.elfPath && !config.probe && !config.cmsisPack && !config.coreId && !config.hart){
         const last=workflow.restoreHardware(context.workspaceState.get("probex.debug.bindings")?.hardware,folder);
@@ -722,7 +865,7 @@ exports.activate = function activate(context) {
       if(!adapter.ready || adapter.board!==board || sessions.get(session.id)!==entry)return;
       if(!peer.attach || board.link.ports.has(peer.ap))continue;
       const config={type:"probex",name:peer.processor??peer.coreId,hardware:true,request:"attach",
-        probe:t.probe.address,board:t.board,coreId:peer.coreId,clockMHz:t.clock,elf:peer.elf,
+        probe:t.probe.address,board:t.board,coreId:peer.coreId,debugInterface:t.connection.transport,clockMHz:t.clock,elf:peer.elf,
         remember:false,sourceFileMap:peer.sourceFileMap??session.configuration.sourceFileMap};
       try{
         if(!await debug.startDebugging(session.workspaceFolder,config,{parentSession:session}))
@@ -777,7 +920,8 @@ exports.activate = function activate(context) {
           adapter.reloadTarget=async old=>{
             // A restart is still the same session, including when workspace
             // persistence is off. Re-resolve the user's current channels only.
-            const next=await makeTarget({...session.configuration,elfPath:old.elfPath,samples:undefined,
+            const elfPath=entry.restartImage??old.elfPath;
+            const next=await makeTarget({...session.configuration,elf:elfPath,elfPath,samples:undefined,
               imageFingerprint:old.image.fingerprint},session.workspaceFolder);
             const info=next.image.bindingInfo;
             const resolve=name=>info.resolve?.(name)??info.sampleCandidates.find(v=>v.name===name);
@@ -818,8 +962,13 @@ exports.activate = function activate(context) {
   }
   if(frameListener)context.subscriptions.push(frameListener);
   context.subscriptions.push(setup,status,
+    workspace.onDidChangeConfiguration(e=>{if(e.affectsConfiguration("launch"))refreshProject()}),
+    win.onDidChangeActiveTextEditor(()=>{if(workspace.workspaceFolders?.length>1)refreshProject()}),
     win.onDidChangeTextEditorSelection(e=>{if(link.keyOf(e.textEditor.document))navigatorState()}),
     debug.registerDebugConfigurationProvider("probex",provider),
+    debug.registerDebugConfigurationProvider("probex",{
+      provideDebugConfigurations:projects.configurations
+    },vscode.DebugConfigurationProviderTriggerKind.Dynamic),
     debug.registerDebugAdapterDescriptorFactory("probex",factory),
     debug.onDidChangeActiveDebugSession(s=>focusSession(sessions.get(s?.id))),
     debug.onDidTerminateDebugSession(s=>{
@@ -871,6 +1020,7 @@ exports.activate = function activate(context) {
       if(options?.request)setup.reselect(options.request);
       return opening;
     }
+    if(!options && selectedProject && !running())options={board:selectedProject.board};
     opening=setup.open(attachOptions(options)).then(switchTo).finally(()=>{opening=undefined});
     return opening;
   }
@@ -891,6 +1041,23 @@ exports.activate = function activate(context) {
     const session=debugSession;
     if(!activeHardware() || session.configuration.request!=="launch")throw pxText.error("请先启动下载调试");
     if(session.configuration.preLaunchTask)return commands.executeCommand("workbench.action.debug.restart");
+    if(session.configuration.projectProvider){
+      const entry=sessions.get(session.id),before=current.target;
+      if(!entry || entry.rebuilding)return;
+      entry.rebuilding=true;
+      try{
+        const folder=session.workspaceFolder;
+        for(const doc of workspace.textDocuments){
+          if(doc.isDirty && doc.uri.scheme==="file" && folder &&
+              workspace.getWorkspaceFolder(doc.uri)?.uri.toString()===folder.uri.toString() && !await doc.save())return;
+        }
+        if(session!==debugSession || !activeHardware() || current.target!==before)return;
+        const next=await projects.resolve(session.workspaceFolder,{...session.configuration,elfPath:before.elfPath},true);
+        if(session!==debugSession || !activeHardware() || current.target!==before)return;
+        entry.restartImage=next.elfPath;
+        return await session.customRequest("restart",{});
+      }finally{delete entry.restartImage;delete entry.rebuilding}
+    }
     if(await workflow.build(vscode,session.workspaceFolder) && session===debugSession && activeHardware())
       return session.customRequest("restart",{});
   });
@@ -929,6 +1096,16 @@ exports.activate = function activate(context) {
     }finally{reconnecting=false}
   });
   command("launch",()=>configure({request:"launch"}));
+  command("startProject",async()=>{
+    const folder=root(),provider=sdkLaunch(folder);
+    if(!provider)return commands.executeCommand("workbench.action.debug.start");
+    if(opening || creating || debug.activeDebugSession)return;
+    opening=true;
+    try{
+      const config=(await projects.configurations(folder)).find(c=>c.projectProvider===provider.id);
+      if(config)return await debug.startDebugging(folder,config);
+    }finally{opening=false}
+  });
   function observeSymbols(entry){
     entry.watcher?.dispose();
     const {adapter,session}=entry,t=adapter.target;
@@ -1052,5 +1229,6 @@ exports.activate = function activate(context) {
     }
   }));
   updateStatus();
-  return Object.freeze({registerAcpProvider:language.registerAcpProvider});
+  return Object.freeze({registerAcpProvider:language.registerAcpProvider,registerProjectProvider:projects.registerProjectProvider,
+    searchTargets:require("./native/catalog.cjs").searchTargets});
 };

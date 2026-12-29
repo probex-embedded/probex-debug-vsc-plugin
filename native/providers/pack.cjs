@@ -64,6 +64,14 @@ async function load(file,part,processor){
   const ap=Number(attr(port,"index")??last("debug","__ap")??0);
   if(!Number.isInteger(ap)||ap<0||ap>255)throw pxText.error("CMSIS-Pack：AP 无效");
   const connection={mode:"arm_swd",transport:"swd",ap};
+  const dp=Number(attr(port,"__dp")??last("debug","__dp")??0);
+  const debugPort=rows("debugport").findLast(node=>Number(attr(node,"__dp")??0)===dp);
+  const swdPort=debugPort && (children(debugPort,"swd")[0]??children(debugPort,"dp_swd")[0]);
+  const jtagPort=debugPort && (children(debugPort,"jtag")[0]??children(debugPort,"dp_jtag")[0]);
+  const enabled=protocol=>!["false","0"].includes(last("debugconfig",protocol)?.toLowerCase());
+  const swd=enabled("swd") && (!jtagPort || !!swdPort);
+  const jtag=enabled("jtag") && (!swdPort || !!jtagPort);
+  if(attr(swdPort,"targetsel")!=null)connection.swdTargetSel=Number(attr(swdPort,"targetsel"));
   const tz=last("processor","Dtz"),fpu=last("processor","Dfpu");
   if(tz==="NO_TZ" || tz==="TZ")connection.trustZone=tz==="TZ";
   if(fpu)connection.fpu=fpu!=="NO_FPU";
@@ -121,10 +129,10 @@ async function load(file,part,processor){
     if(!region)regions.set(start,{name:flm.deviceName,start,end,type:"flash"});
   }
   // The native DFP compiler resolves sequence inheritance and calls.
-  if(!connection.apv2 && rows("sequences").some(group=>children(group,"sequence")
+  if(rows("sequences").some(group=>children(group,"sequence")
       .some(seq=>!attr(seq,"Pname") || attr(seq,"Pname")===processor)))connection.dfpLaunch=true;
   const label=[processor,name,"AP"+ap].filter(Boolean).join(" · ");
-  const core={name,id:processor??name,processor,label,access:label,ap,connection,driver:"cortex-swd",
+  const core={name,jtag,swd,id:processor??name,processor,label,access:label,ap,connection,driver:"cortex-swd",
     machine:40,isa:armIsa[name],attach:true,launch:true,svd:last("debug","svd"),
     memoryMap:[...regions.values()].filter(r=>r.type),flashBanks};
   const previous=[...devices.values()].find(d=>d.dfp===file && d.chip===chip && d.cores[0].id===core.id);

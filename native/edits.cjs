@@ -82,7 +82,7 @@ function destination(adapter,cmd,a){
   }
   if(v.global && frame.items.some(item=>item.name===v.name.split(".")[0]))throw unsupported();
   if(v.array && /^\[\d+\]$/.test(a.name))return {frame,name:v.name+a.name};
-  if(v.localFields?.some(f=>f.name===a.name))return {frame,name:v.name+"."+a.name};
+  if(v.localFields?.some(f=>f.name===a.name))return {frame,name:v.name+(v.indirect?"->":".")+a.name};
   throw unsupported();
 }
 

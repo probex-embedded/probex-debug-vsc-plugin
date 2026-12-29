@@ -39,11 +39,12 @@ toolbar.append(title);
 const prev=button("‹",()=>move(-1)),next=button("›",()=>move(1));
 const minus=button("−",()=>zoom(2)),scale=dropdown(toolbar),plus=button("+",()=>zoom(.5));
 const follow=button("",()=>data && request(data.from,width(),!data.follow));
+const stream=button("",()=>host.postMessage({type:"liveTimeline"}));
 const capture=button("",()=>host.postMessage({type:data?.recording?"stopCapture":"recordTimeline"}));
 const openFile=button("",()=>host.postMessage({type:"openTimeline"}));
 const csv=button("CSV",()=>host.postMessage({type:"exportCsv"}));
 const clearView=button("",()=>{
-  const restore=!!data.cutoff;
+  const restore=data.cleared;
   marks=[];armed=false;selected=cursor=undefined;
   $("footer").textContent="";
   updateMeasurement();
@@ -152,12 +153,12 @@ function drawOverview(){
   overview.width=w*r;overview.height=h*r;
   const c=overview.getContext("2d");
   c.scale(r,r);
-  const {bins,step}=data.overview;
+  const {bins,step,origin=0}=data.overview;
   const peak=Math.max(1,...Array.from(bins,v=>v||0));
-  const px=v=>v*w/data.duration;
+  const scaleX=w/(data.duration-origin||1),px=v=>(v-origin)*scaleX;
   c.fillStyle=getComputedStyle(document.body).getPropertyValue("--vscode-charts-blue").trim()||"#539fcf";
   c.globalAlpha=.65;
-  bins.forEach((n,i)=>{if(n)c.fillRect(px(i*step),h,Math.max(1,px(step)),(4-h)*n/peak)});
+  bins.forEach((n,i)=>{if(n)c.fillRect(px(origin+i*step),h,Math.max(1,step*scaleX),(4-h)*n/peak)});
   const start=px(nav?.from??data.from),end=px(nav?.to??data.to);
   c.globalAlpha=.16;c.fillRect(start,0,end-start,h);
   c.globalAlpha=1;c.strokeStyle=c.fillStyle;
@@ -168,7 +169,7 @@ function drawOverview(){
 overview.onpointerdown=e=>{
   if(e.button!==0 || !data?.duration)return;
   overview.setPointerCapture(e.pointerId);
-  const unit=data.duration/overview.clientWidth,p=e.offsetX*unit;
+  const unit=(data.duration-data.floor)/overview.clientWidth,p=data.floor+e.offsetX*unit;
   const edge=width()>14*unit && Math.min(Math.abs(p-data.from),Math.abs(p-data.to))<6*unit;
   nav={unit,from:data.from,to:data.to,span:width(),offset:p>=data.from && p<=data.to?p-data.from:width()/2,
     edge:edge?(p<(data.from+data.to)/2?"from":"to"):null};
@@ -177,16 +178,16 @@ overview.onpointerdown=e=>{
 overview.onpointermove=e=>{
   if(!data?.duration)return;
   if(!nav){
-    const p=e.offsetX*data.duration/overview.clientWidth;
+    const p=data.floor+e.offsetX*(data.duration-data.floor)/overview.clientWidth;
     overview.title=formatTime(p)+" / "+formatTime(data.duration)+" · "+t("全局事件密度 · 拖动视窗或边缘","Event density · Drag window or edges");
-    overview.style.cursor=Math.min(Math.abs(p-data.from),Math.abs(p-data.to))*overview.clientWidth/data.duration<6?"ew-resize":"grab";
+    overview.style.cursor=Math.min(Math.abs(p-data.from),Math.abs(p-data.to))*overview.clientWidth/(data.duration-data.floor||1)<6?"ew-resize":"grab";
     return;
   }
-  const p=e.offsetX*nav.unit;
-  if(nav.edge==="from")nav.from=clamp(p,0,nav.to-nav.unit);
+  const p=data.floor+e.offsetX*nav.unit;
+  if(nav.edge==="from")nav.from=clamp(p,data.floor,nav.to-nav.unit);
   else if(nav.edge==="to")nav.to=clamp(p,nav.from+nav.unit,data.duration);
   else{
-    nav.from=clamp(p-nav.offset,0,data.duration-nav.span);
+    nav.from=clamp(p-nav.offset,data.floor,data.duration-nav.span);
     nav.to=nav.from+nav.span;
   }
   drawOverview();
@@ -290,16 +291,18 @@ function render(){
 }
 function updateStatus(){
   const status=$("#status");
-  clearView.hidden=!data.recording && !data.cutoff;
-  clearView.textContent=data.cutoff?t("恢复全程","Restore all"):t("清屏","Clear view");
-  capture.textContent=data.recording?t("停止录制","Stop recording"):t("录制","Record");
+  clearView.hidden=!data.recording && !data.cleared;
+  clearView.textContent=data.cleared?t("恢复全程","Restore all"):t("清屏","Clear view");
+  stream.hidden=data.recording;
+  stream.textContent=t("实时采集","Live capture");
+  capture.textContent=data.stream && data.recording?t("停止采集","Stop capture"):data.recording?t("停止录制","Stop recording"):t("录制","Record");
   capture.classList.toggle("recording",data.recording);
   follow.textContent=data.follow?t("实时跟随","Live"):t("跟随末尾","Follow end");
-  follow.title=data.follow?t("冻结视窗，继续采集","Freeze view, keep recording"):t("跳到最新事件","Jump to latest");
+  follow.title=data.follow?t("冻结视窗，继续采集","Freeze view, keep capturing"):t("跳到最新事件","Jump to latest");
   follow.hidden=data.finished;
   follow.disabled=!data.duration;
   status.className=data.error || data.lost || data.gaps?"warn":"";
-  status.textContent=[formatTime(data.from)+" – "+formatTime(data.to),rows.length+" / "+data.events.length+" "+(data.page==null?t("窗口事件","in window"):t("本页事件","on page")),t("总计 ","Total ")+data.total,
+  status.textContent=[data.recording && !data.total?t("等待 SystemView 数据…","Waiting for SystemView…"):"",formatTime(data.from)+" – "+formatTime(data.to),rows.length+" / "+data.events.length+" "+(data.page==null?t("窗口事件","in window"):t("本页事件","on page")),t("总计 ","Total ")+data.total,
     t("丢失","Lost")+" "+data.lost,t("缺口","Gaps")+" "+data.gaps,data.error].filter(Boolean).join("   ·   ");
   prev.disabled=data.from<=data.cutoff;next.disabled=data.to>=data.duration;
   plus.disabled=width()<=.001;minus.disabled=width()>=data.duration-data.cutoff;
@@ -492,9 +495,11 @@ window.onmessage=({data:m})=>{
     const start=document.createElement("main");
     const heading=document.createElement("h2");
     start.append(heading);
+    const startLive=button("",()=>host.postMessage({type:"liveTimeline"}),start);
     const open=button("",()=>host.postMessage({type:"openTimeline"}),start);
     const record=button("",()=>host.postMessage({type:"recordTimeline"}),start);
     const localize=()=>{
+      startLive.textContent=t("实时采集","Live capture")+" · SystemView RTT";
       heading.textContent=pxText("RTOS 时间线");
       open.textContent=pxText("打开 RTOS 时间线")+" (.svdat)";
       record.textContent=pxText("录制时间线")+" · SystemView RTT";
@@ -504,6 +509,9 @@ window.onmessage=({data:m})=>{
     return;
   }
   if(m.type==="stats" && m.id===serial){result=m;if(showStats)renderStats();return}
+  if((m.type==="progress" || m.type==="trace") && marks.some(v=>v<m.floor)){
+    marks=[];armed=false;updateMeasurement();
+  }
   if(m.type==="progress" && data){
     Object.assign(data,m);updateStatus();drawOverview();return;
   }

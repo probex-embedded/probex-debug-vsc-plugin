@@ -1,1 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#c5c5c5"><path d="M1 4h6l4 5-3 4zm0 16L14 4h6L7 20zm12-5 3-4 7 9h-6z"/><circle cx="21" cy="8" r="2"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#c5c5c5">
+  <defs>
+    <mask id="trace">
+      <rect width="24" height="24" fill="white"/>
+      <path d="M2 12h6l2-4 3 8 2-6 2 2h5" fill="none" stroke="black" stroke-width="3.4" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <path mask="url(#trace)" d="M2 2.9Q1.5 2 2.7 2H7q1 0 1.6 1L12 9l3.4-6q.6-1 1.6-1h4.3q1.2 0 .7.9L16 12l6 9.1q.5.9-.7.9H17q-1 0-1.6-1L12 15l-3.4 6q-.6 1-1.6 1H2.7q-1.2 0-.7-.9L8 12Z"/>
+  <path d="M2 12h6l2-4 3 8 2-6 2 2h5" fill="none" stroke="#c5c5c5" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

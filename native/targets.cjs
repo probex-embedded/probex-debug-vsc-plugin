@@ -260,7 +260,7 @@ function attachChoice(target,session,remember) {
       session.phase!=="attached" || session.controlRequested || session.stop))return;
   return {hardware:true,request:"attach",profile:target.id,board:target.board,
     ...(target.connection.hart!=null?{hart:target.connection.hart}:{coreId:target.coreId}),
-    probe:target.probe.address,clockMHz:target.clock,...(target.plan.debugDomain && {debugDomain:target.plan.debugDomain}),elfPath:target.elfPath,imageFingerprint:target.image.fingerprint,
+    probe:target.probe.address,clockMHz:target.clock,...(target.connection.transport && {debugInterface:target.connection.transport}),...(target.plan.debugDomain && {debugDomain:target.plan.debugDomain}),elfPath:target.elfPath,imageFingerprint:target.image.fingerprint,
     ...(target.plan?.dfp && {cmsisPack:target.plan.dfp,device:target.plan.chip}),
     ...(target.svdFile && {svdFile:target.svdFile}),
     ...(target.sourceFileMap && {sourceFileMap:target.sourceFileMap})};

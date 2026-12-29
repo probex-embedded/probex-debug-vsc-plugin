@@ -17,15 +17,11 @@ window.monitorTools=(()=>{
     if(activeTarget.archived || !stop())return "";
     return `<div class="pxi-segments mw-source" role="group" aria-label="${pxText("变量监测")}">
       <button data-mode="live" aria-pressed="${value==="live"}">${pxText("实时变量")}</button>
-      <button data-mode="stop" aria-pressed="${value==="stop"}">${pxText("停机对比")}</button></div>`;
+      <button data-mode="stop" aria-pressed="${value==="stop"}">${pxText(prior(stop())?"停机对比":"停机变量")}</button></div>`;
   }
   function render(tab,data){
     if(source()==="live")return live(data);
     const c=stop(), before=prior(c);
-    if(!before && !activeTarget.archived)return `<section class="mw mw-stop">
-      <div class="mw-bar">${sourcePicker("stop")}</div>
-      <div class="empty"><span>${pxText("已记录停机 #{0}。再次停机后可对比全局变量的变化。",esc(c.stop))}</span>
-      ${btn("debug","Debug",pxText("打开运行和调试"),pxText("在 VS Code 的变量视图中查看当前值"))}</div></section>`;
     return `<section class="mw mw-stop">
       <div class="mw-bar">${sourcePicker("stop")}
         <label class="pxi-search">${icon("Search",14)}<input id="varSearch" type="search" placeholder="${pxText("变量、类型或地址")}" aria-label="${pxText("筛选停机变量")}" value="${esc(filter)}"></label>

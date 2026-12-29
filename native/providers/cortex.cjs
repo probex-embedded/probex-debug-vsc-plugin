@@ -21,7 +21,7 @@ function describe(id){
     const label=detail+c.name+" · AP"+c.ap;
     const swd=(c.swd || c.dfpLaunch || c.apv2) && Number.isInteger(c.ap) && c.ap>=0 && c.ap<256;
     return {id:c.id,label,access:label,ap:c.ap,name:c.name,isa:armIsa[c.name],processor:c.processor,
-      machine:40,map:c.map,programCore:c.programCore,banks:c.banks,
+      machine:40,jtag:c.jtag,bypass:c.bypass,map:c.map,programCore:c.programCore,banks:c.banks,
       ...(swd && {driver:"cortex-swd",attach:!!(c.swd || c.apv2),launch:!!(c.swd || c.dfpLaunch || c.apv2 && c.banks?.length) && c.programCore!==false,
         connection:{mode:"arm_swd",transport:"swd",ap:c.ap,...(c.dfpLaunch && {dfpLaunch:true}),...(c.apv2 && {apv2:c.apv2})}})};
   });

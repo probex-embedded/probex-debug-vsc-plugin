@@ -26,6 +26,41 @@ class TimelineArchive extends TraceArchive {
 
 // Insight evicts completed pages from RAM. Back its random access API with
 // a private, disposable index. The original .svdat stays the source of truth.
+// Live observation uses Insight's resident pages only. CSV is materialized
+// on explicit export. Recording and replay retain their full file index.
+class LiveArchive extends TimelineArchive {
+  append(){} // No spool for the rolling window.
+  record(packet){
+    super.record(packet);
+    if(this.pages.length && !this.pages[0].rows)this.pages.shift();
+  }
+  get floor(){return this.evicted?(this.pages[0]?.start??this.tail[0]?.startUs??0):0}
+  density(){
+    if(!this.evicted)return this.overview;
+    const origin=this.floor,step=Math.max(.001,(this.duration-origin)/1024);
+    const bins=[];
+    for(const rows of [...this.pages.map(p=>p.rows),this.tail]){
+      for(const row of rows){
+        const i=Math.min(1023,Math.floor((row.startUs-origin)/step));
+        bins[i]=(bins[i]??0)+1;
+      }
+    }
+    return {origin,step,bins};
+  }
+}
+function liveArchive(){
+  let header;
+  const trace=new LiveArchive(async(op,at,count,text)=>{
+    if(op==="create")header=text;
+    return "";
+  });
+  return {trace,dispose(){},async exportCsv(target){
+    await trace.lastWrite;
+    const csv=[header,...trace.pages.map(p=>trace.csv(p.rows)),trace.csv(trace.tail)];
+    await fs.promises.writeFile(target,csv.join(""));
+    return target;
+  }};
+}
 function archive(){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"probex-trace-"));
   const file=path.join(dir,"pages");
@@ -113,16 +148,16 @@ async function measure(trace,marks,from,to,cancelled){
 }
 
 function timeline(panel,live,actions={}){
-  const index=archive(),{trace}=index;
+  const index=actions.stream?liveArchive():archive(),{trace}=index;
   let summary,measurement;
   // A retained editor for an older capture must not replace the current
   // session's evidence when the user scrolls back through it.
   if(live){live.timelineOwner=index;delete live.data.timeline}
   let closed=false,ready=false,finished=false,error="",timer,busy=false,dirty=false;
-  let follow=!!live,span,from=0,cutoff=0;
+  let follow=!!live,span=live?1_000_000:undefined,from=0,cutoff=0;
   // Bound each query by the density of the capture, not the target clock.
   const marks=[0];
-  const runs=new RunIndex(trace,marks);
+  let runs=new RunIndex(trace,marks);
   let indexed=0,revision=0,page,interval,frozen;
   const owner=()=>live?.timelineOwner===index && live.current();
   function schedule(delay=0){
@@ -137,8 +172,9 @@ function timeline(panel,live,actions={}){
     dirty=false;
     try{
       const duration=trace.duration;
-      const width=Math.min(duration-cutoff,span??duration);
-      const start=follow?duration-width:Math.max(cutoff,Math.min(from,duration-width));
+      const floor=trace.floor??0,lower=Math.max(floor,cutoff);
+      const width=Math.min(duration-lower,span??duration);
+      const start=follow?duration-width:Math.max(lower,Math.min(from,duration-width));
       const end=follow?duration:start+width;
       const version=revision,cancel=()=>closed || revision!==version;
       const reuse=frozen && frozen.from===start && frozen.to===end && end<duration;
@@ -157,11 +193,11 @@ function timeline(panel,live,actions={}){
         }
         frozen=!follow && end<duration?data:null;
       }
-      const status={cutoff,session:!!live?.current(),recording:!!live && !finished,duration,total:trace.total,lost:trace.lost,gaps:trace.gaps,follow,finished,error:error||trace.error};
+      const status={stream:!!actions.stream,cutoff:lower,cleared:cutoff>floor,floor,session:!!live?.current(),recording:!!live && !finished,duration,total:trace.total,lost:trace.lost,gaps:trace.gaps,follow,finished,error:error||trace.error};
       if(owner())live.data.timeline=summary={interval,time:Date.now(),error:status.error,from_us:start,to_us:end,events_from_us:data.detailFrom??start,events_to_us:data.detailTo??end,total:status.total,lost:status.lost,
         gaps:status.gaps,channel:trace.channel,finished,lanes:data.lanes.filter(l=>l.us).map(({name,kind,us,maxReadyUs})=>({name,kind,us,maxReadyUs})),
         events:data.events.slice(-12).map(({timestampUs,contextName,apiName})=>({timestampUs,contextName,apiName}))};
-      await panel.webview.postMessage({type:reuse?"progress":"trace",overview:trace.overview,...(reuse?{}:data),...status});
+      await panel.webview.postMessage({type:reuse?"progress":"trace",overview:trace.density?.()??trace.overview,...(reuse?{}:data),...status});
     }catch(e){
       if(!closed)await panel.webview.postMessage({type:"error",message:e.message});
     }finally{busy=false;if(dirty)schedule()}
@@ -176,7 +212,7 @@ function timeline(panel,live,actions={}){
       interval=undefined;
       if(owner() && summary)delete summary.interval;
       measurement=m;
-      if(!(m.from>=0 && m.to<=trace.duration && m.to>m.from))return;
+      if(!(m.from>=(trace.floor??0) && m.to<=trace.duration && m.to>m.from))return;
       const cancelled=()=>closed || measurement!==m;
       const reply=result=>!cancelled() && panel.webview.postMessage({type:"stats",id:m.id,...result});
       measure(trace,marks,m.from,m.to,cancelled).then(result=>{
@@ -200,6 +236,7 @@ function timeline(panel,live,actions={}){
   });
   panel.onDidDispose(()=>{
     closed=true;
+    if(actions.stream && !finished)actions.stop?.();
     clearTimeout(timer);
     if(live?.timelineOwner===index){
       delete live.timelineOwner;
@@ -220,6 +257,14 @@ function timeline(panel,live,actions={}){
             marks.push(trace.duration);
             indexed=trace.total;
           }
+        }
+        if(trace.floor>marks[0]){
+          // RunIndex keys contain page numbers. Rebase them together.
+          marks.splice(0,marks.length,trace.floor,...marks.filter(t=>t>trace.floor));
+          runs=new RunIndex(trace,marks);
+          page=undefined;
+          revision++;
+          if(measurement?.from<trace.floor)measurement=interval=undefined;
         }
         trace.flush();
         schedule(150);

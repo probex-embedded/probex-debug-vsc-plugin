@@ -1,0 +1,358 @@
+--- a/crates/probex-mcp/src/tools/probe_session/session.rs
++++ b/crates/probex-mcp/src/tools/probe_session/session.rs
+@@ -55,9 +55,9 @@
+         };
+     let board = parse::opt_str(args, "board").map(str::to_string);
+ 
+-    if args.get("dfp").is_some() && mode != "arm_swd" {
++    if args.get("dfp").is_some() && !matches!(mode,"arm_swd" | "arm_jtag") {
+         return Err(ToolError::invalid_params(
+-            "DFP debug routing requires arm_swd",
++            "DFP routing requires an ARM debug port",
+         ));
+     }
+     match mode {
+@@ -169,134 +169,82 @@
+                 })),
+             }))
+         }
+-        "arm_swd" => {
++        "arm_swd" | "arm_jtag" => {
++            use probex_cortex::programmer::ArmLink;
++            let jtag = mode == "arm_jtag";
+             let selected = parse::opt_u8(args, "ap")?;
+             let scripted = parse::opt_bool(args, "dfp_launch", false);
+-            let (ap, arm_pack_route) = if !scripted && args.get("dfp").is_some() {
+-                let name = parse::req_str(args, "board")?;
+-                let pack = crate::tools::paths::validate_artifact(
+-                    ctx,
+-                    parse::req_str(args, "dfp")?,
+-                    512 * 1024 * 1024,
+-                    "DFP pack",
+-                )?;
+-                let profile = probex_cortex::profile::Profile::load_target(
+-                    name,
+-                    None,
+-                    None,
+-                    parse::opt_str(args, "processor"),
+-                    selected,
+-                    Some(&pack),
+-                )
+-                .map_err(ToolError::invalid_params)?;
+-                let ap = selected.unwrap_or(profile.device().ap);
+-                let route = profile
+-                    .device()
+-                    .debug_route(ap)
+-                    .map_err(ToolError::invalid_params)?
+-                    .ok_or_else(|| {
+-                        ToolError::invalid_params(
+-                            "Selected processor lacks a direct APv2 debug port",
+-                        )
+-                    })?;
+-                (
+-                    ap,
+-                    Some(
+-                        route
+-                            .validate(true, true)
+-                            .map_err(ToolError::invalid_params)?,
+-                    ),
+-                )
++            let pack = parse::opt_str(args, "dfp").map(|file|
++                crate::tools::paths::validate_artifact(ctx, file, 512 * 1024 * 1024, "DFP pack")
++            ).transpose()?;
++            let profile = if scripted || pack.is_some() {
++                Some(probex_cortex::profile::Profile::load_target(
++                    parse::req_str(args, "board")?, parse::opt_str(args, "vendor"), None,
++                    parse::opt_str(args, "processor"), selected, pack.as_deref()
++                ).map_err(ToolError::invalid_params)?)
++            } else { None };
++            let ap = selected.or_else(|| profile.as_ref().map(|p| p.device().ap)).unwrap_or(0);
++            let bypass_ir_bits = parse::opt_u8(args, "bypass_ir_bits")?.unwrap_or_else(||
++                profile.as_ref().map_or(0, |p| p.device().default_bypass_ir_bits()));
++            let link = if jtag { ArmLink::Jtag { bypass_ir_bits } } else { ArmLink::Swd };
++            let mut arm_pack_route = None;
++            if let Some(p) = &profile {
++                if jtag && p.device().jtag_capability() == Some(false) {
++                    return Err(ToolError::invalid_params("This target has no JTAG debug port"));
++                }
++                if pack.is_some() {
++                    arm_pack_route = p.device().debug_route(ap).map_err(ToolError::invalid_params)?
++                        .map(|route| route.validate(!jtag, true)).transpose()
++                        .map_err(ToolError::invalid_params)?;
++                    if !scripted && arm_pack_route.is_none() {
++                        return Err(ToolError::invalid_params("Missing APv2 route"));
++                    }
++                }
++            }
++            let power_up = parse::opt_bool(args, "power_up", true);
++            let (session, clock_hz, identity, ack, power) = if scripted {
++                let settings = profile.as_ref().unwrap().settings(probe.clone(), clock_hz, link, Some(ap), None)
++                    .map_err(ToolError::invalid_params)?;
++                let (session, hz, id) = ctx.client.attach_arm_dfp(&probe, settings, arm_pack_route.map(|r|r.base))
++                    .map_err(ToolError::from_client)?;
++                (session, hz, id, 1, None)
++            } else if jtag {
++                let o = ctx.client.attach_arm_jtag(&probe, clock_hz, bypass_ir_bits, power_up)
++                    .map_err(ToolError::from_client)?;
++                (o.session, o.clock_hz, o.idcode, 0, o.power_up)
+             } else {
+-                (selected.unwrap_or(0), None)
+-            };
+-            let power_up = parse::opt_bool(args, "power_up", true);
+-            let opened = if scripted {
+-                let pack = parse::opt_str(args, "dfp").map(|file|
+-                    crate::tools::paths::validate_artifact(ctx, file, 512 * 1024 * 1024, "DFP pack")
+-                ).transpose()?;
+-                let profile = probex_cortex::profile::Profile::load_target(
+-                    parse::req_str(args, "board")?, parse::opt_str(args, "vendor"), None,
+-                    parse::opt_str(args, "processor"), Some(ap), pack.as_deref()
+-                ).map_err(ToolError::invalid_params)?;
+-                let settings = profile.settings(probe.clone(), clock_hz,
+-                    probex_cortex::programmer::ArmLink::Swd, Some(ap), None)
+-                    .map_err(ToolError::invalid_params)?;
+-                ctx.client.attach_arm_dfp(&probe, settings)
+-            } else {
+-                ctx.client.attach_arm_swd(&probe, clock_hz, power_up)
+-            }.map_err(ToolError::from_client)?;
++                let o = ctx.client.attach_arm_swd(&probe, clock_hz, power_up)
++                    .map_err(ToolError::from_client)?;
++                (o.session, o.clock_hz, o.dpidr, o.ack, o.power_up)
++            };
+             let entry = ManagedSession {
+-                wch: None,
+-                id: opened.session,
+-                probe,
+-                arch: TargetArch::ArmSwd,
+-                transport: TransportType::Jtag4Wire,
+-                clock_hz: opened.clock_hz,
+-                board,
+-                default_hart: 0,
+-                harts: vec![0],
+-                arm_ap: ap,
+-                arm_dpidr: Some(opened.dpidr),
+-                arm_pack_route,
+-                arm_jtag_idcode: None,
+-                rtt_control_addr: None,
+-                arm_rtt_control_by_ap: Default::default(),
+-                events: ctx.client.subscribe_events(opened.session).ok(),
+-                recent_events: Default::default(),
++                wch: None, id: session, probe,
++                arch: if jtag { TargetArch::ArmJtag } else { TargetArch::ArmSwd },
++                transport: TransportType::Jtag4Wire, clock_hz, board,
++                default_hart: 0, harts: vec![0], arm_ap: ap,
++                arm_dpidr: (!jtag).then_some(identity), arm_pack_route,
++                arm_jtag_idcode: jtag.then_some(identity),
++                rtt_control_addr: None, arm_rtt_control_by_ap: Default::default(),
++                events: ctx.client.subscribe_events(session).ok(), recent_events: Default::default(),
+             };
+             let summary = entry.summary();
+             ctx.register_session(entry);
+-            Ok(json!({
++            let mut response = json!({
+                 "opened": summary,
+-                "swd_ack": opened.ack,
+-                "dpidr": format!("0x{:08x}", opened.dpidr),
+-                "power_up": opened.power_up.map(|p| json!({
++                "power_up": power.map(|p| json!({
+                     "ctrl_stat": format!("0x{:08x}", p.ctrl_stat),
+                     "debug_powered": p.debug_powered,
+                     "system_powered": p.system_powered,
+                 })),
+-            }))
+-        }
+-        "arm_jtag" => {
+-            let ap = parse::opt_u8(args, "ap")?.unwrap_or(0);
+-            let bypass_ir_bits = parse::opt_u8(args, "bypass_ir_bits")?.unwrap_or(0);
+-            let power_up = parse::opt_bool(args, "power_up", true);
+-            let opened = ctx
+-                .client
+-                .attach_arm_jtag(&probe, clock_hz, bypass_ir_bits, power_up)
+-                .map_err(ToolError::from_client)?;
+-            let entry = ManagedSession {
+-                wch: None,
+-                id: opened.session,
+-                probe,
+-                arch: TargetArch::ArmJtag,
+-                transport: TransportType::Jtag4Wire,
+-                clock_hz: opened.clock_hz,
+-                board,
+-                default_hart: 0,
+-                harts: vec![0],
+-                arm_ap: ap,
+-                arm_dpidr: None,
+-                arm_pack_route: None,
+-                arm_jtag_idcode: Some(opened.idcode),
+-                rtt_control_addr: None,
+-                arm_rtt_control_by_ap: Default::default(),
+-                events: ctx.client.subscribe_events(opened.session).ok(),
+-                recent_events: Default::default(),
+-            };
+-            let summary = entry.summary();
+-            ctx.register_session(entry);
+-            Ok(json!({
+-                "opened": summary,
+-                "idcode": format!("0x{:08x}", opened.idcode),
+-                "bypass_ir_bits": opened.bypass_ir_bits,
+-                "power_up": opened.power_up.map(|p| json!({
+-                    "ctrl_stat": format!("0x{:08x}", p.ctrl_stat),
+-                    "debug_powered": p.debug_powered,
+-                    "system_powered": p.system_powered,
+-                })),
+-            }))
++            });
++            if jtag {
++                response["idcode"] = json!(format!("0x{identity:08x}"));
++                response["bypass_ir_bits"] = json!(bypass_ir_bits);
++            } else {
++                response["dpidr"] = json!(format!("0x{identity:08x}"));
++                response["swd_ack"] = json!(ack);
++            }
++            Ok(response)
+         }
+         "raw" => {
+             let transport = parse_wire(parse::opt_str(args, "transport").unwrap_or("jtag"))?;
+--- a/crates/probex-mcp/src/tools/probe_session.rs
++++ b/crates/probex-mcp/src/tools/probe_session.rs
+@@ -85,8 +85,8 @@
+                     "bypass_ir_bits": { "type": "integer", "default": 0 },
+                     "power_up": { "type": "boolean", "default": true },
+                     "board": { "type": "string", "description": "Board profile from probex://boards or a Cortex-M device descriptor for SWD APv2 (ap selects the logical debug port)" },
+-                    "dfp":{"type":"string","description":"Optional CMSIS pack file for arm_swd. Requires board naming a DFP device. Pins its APv2 route for this session."},
+-                    "dfp_launch":{"type":"boolean","description":"Run the selected SWD profile during launch"},
++                    "dfp":{"type":"string","description":"Optional CMSIS pack file for ARM debug. Requires board naming a DFP device. Pins its APv2 route for this session."},
++                    "dfp_launch":{"type":"boolean","description":"Run the selected ARM profile during launch"},
+                     "vendor":{"type":"string","description":"Device vendor from the bundled catalog"},
+                     "processor":{"type":"string","description":"Processor Pname within the selected DFP"},
+                     "defer_discovery": { "type": "boolean", "default": false }
+--- a/crates/probex-runtime/src/engine/mod.rs
++++ b/crates/probex-runtime/src/engine/mod.rs
+@@ -333,6 +333,7 @@
+     },
+     #[cfg(feature = "cortex-points")]
+     DfpHook {
++        base: Option<u64>,
+         settings: Option<Box<probex_cortex::programmer::Settings>>,
+         phase: &'static str,
+         respond_to: std::sync::mpsc::SyncSender<Result<u32, SessionError>>,
+@@ -1611,10 +1612,10 @@
+                     let _=respond_to.send(result.map_err(|reason|SessionError::FlashFailed{reason}));
+                 }
+                 #[cfg(feature = "cortex-points")]
+-                EngineCommand::DfpHook { settings, phase, respond_to } => {
++                EngineCommand::DfpHook { settings, base, phase, respond_to } => {
+                     if let Some(settings) = settings {
+                         let hz = settings.clock_hz;
+-                        self.dfp_hooks = Some(probex_cortex::programmer::DebugHooks::new(*settings, hz));
++                        self.dfp_hooks = Some(probex_cortex::programmer::DebugHooks::new(*settings, hz, base));
+                     }
+                     let result = self.dfp_hooks.as_mut().ok_or_else(|| "No DFP session".to_owned())
+                         .and_then(|hooks| hooks.run(&mut self.core_session, phase));
+--- a/crates/probex-runtime/src/runtime_ext.rs
++++ b/crates/probex-runtime/src/runtime_ext.rs
+@@ -1653,29 +1653,33 @@
+     #[cfg(feature = "cortex-points")]
+     pub fn dfp_hook(&self, session: SessionId, phase: &'static str) -> Result<u32, ClientError> {
+         self.call_session(session, "dfp_hook", |respond_to| EngineCommand::DfpHook {
+-            settings: None, phase, respond_to
++            settings: None, base: None, phase, respond_to
+         })
+     }
+ 
+     #[cfg(feature = "cortex-points")]
+-    pub fn attach_arm_dfp(&self, probe: &str, mut settings: probex_cortex::programmer::Settings)
+-        -> Result<ArmSwdOpened, ClientError> {
++    pub fn attach_arm_dfp(&self, probe: &str, mut settings: probex_cortex::programmer::Settings, base: Option<u64>)
++        -> Result<(SessionId, u32, u32), ClientError> {
+         let rt = map_live(self, "attach_arm_dfp")?;
+         let (resolved, usb) = map_err(rt.probe_for(probe))?;
+         let mut core = probex_core::Session::new(Box::new(usb));
+         map_err(core.init().map_err(SessionError::from))?;
+         let support = map_err(core.enumerate_jtag().map_err(SessionError::from))?;
+-        let caps = support.arm_swd.ok_or_else(|| ClientError::Daemon(DaemonError::from(
+-            SessionError::AttachFailed { reason: "probe does not advertise ARM SWD".into() })))?;
++        let (mode, caps) = match settings.link {
++            probex_cortex::programmer::ArmLink::Swd => (SessionMode::ArmSwd, support.arm_swd),
++            probex_cortex::programmer::ArmLink::Jtag { .. } => (SessionMode::ArmJtag, support.arm_jtag),
++        };
++        let caps = caps.ok_or_else(|| ClientError::Daemon(DaemonError::from(
++            SessionError::AttachFailed { reason: "probe does not advertise selected ARM transport".into() })))?;
+         let clock_hz = pick_arm_clock(&caps.frequencies_hz, settings.clock_hz, 4_000_000);
+         settings.clock_hz = clock_hz;
+-        let session = rt.spawn_session(SessionMode::ArmSwd, TransportType::Jtag4Wire,
++        let session = rt.spawn_session(mode, TransportType::Jtag4Wire,
+             clock_hz, core, Some(describe_probe(resolved.description())));
+         let result = self.call_session(session, "dfp_connect", |respond_to| EngineCommand::DfpHook {
+-            settings: Some(Box::new(settings)), phase: "connect", respond_to
++            settings: Some(Box::new(settings)), base, phase: "connect", respond_to
+         });
+         match result {
+-            Ok(dpidr) => Ok(ArmSwdOpened { session, clock_hz, ack: 1, dpidr, power_up: None }),
++            Ok(id) => Ok((session, clock_hz, id)),
+             Err(e) => { let _ = self.clone().detach(session, true); Err(e) }
+         }
+     }
+--- a/third_party/probex-backend/crates/probex-cortex/src/apv2.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/apv2.rs
+@@ -43,7 +43,8 @@
+     }
+ 
+     pub fn validate(self, swd: bool, secure: bool) -> Result<Self, String> {
+-        if !swd || !secure {
++        // Only guarded board profiles require a specific SWD DPIDR.
++        if (!swd && self.guard.is_some()) || !secure {
+             return Err("Unsupported transport or security view for this APv2 route".into());
+         }
+         Ok(self)
+@@ -264,7 +265,7 @@
+         selected
+             .verify(None, |_| panic!("unexpected board read"), str::to_owned)
+             .unwrap();
+-        assert!(selected.validate(false, true).is_err());
++        assert_eq!(selected.validate(false, true).unwrap().base, selected.base);
+         assert!(selected.validate(true, false).is_err());
+         assert!(route("<device><debug __ap='3'/></device>", None).is_none());
+         assert!(route(
+--- a/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
++++ b/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
+@@ -6894,6 +6894,7 @@
+ // The runtime lends its only wire to each lifecycle call. Keep the DFP
+ // interpreter state and saved AP view with that session between calls.
+ pub struct DebugHooks {
++    link: ArmLink,
+     clock: u32,
+     ap: u8,
+     script: Option<Script>,
+@@ -6905,11 +6906,11 @@
+     uncertain: bool,
+ }
+ impl DebugHooks {
+-    pub fn new(settings: Settings, clock: u32) -> Self {
++    pub fn new(settings: Settings, clock: u32, base: Option<u64>) -> Self {
+         let mut files = DfpFiles::default();
+         files.inputs = settings.dfp_inputs;
+-        Self { clock, ap: settings.ap, script: settings.script, globals: None,
+-            files, ports: DebugPorts::default(), saved: None, applied: None, uncertain: false }
++        Self { clock, link: settings.link, ap: settings.ap, script: settings.script, globals: None,
++            files, ports: DebugPorts { apv2: base, ..Default::default() }, saved: None, applied: None, uncertain: false }
+     }
+     fn exchange(&mut self, arm: &mut Arm<'_>) {
+         use std::mem::swap;
+@@ -6920,7 +6921,7 @@
+         swap(&mut self.uncertain, &mut arm.dap_uncertain);
+     }
+     pub fn run(&mut self, wire: &mut dyn CortexWire, phase: &str) -> Result<u32, String> {
+-        let mut arm = Arm::from_wire(Box::new(wire), self.clock, ArmLink::Swd, self.ap, None);
++        let mut arm = Arm::from_wire(Box::new(wire), self.clock, self.link, self.ap, None);
+         arm.debug_connection = true;
+         self.exchange(&mut arm);
+         let script = self.script.as_ref();
+@@ -6941,7 +6942,8 @@
+         if phase == "connect" && result.is_err() {
+             let _ = arm.disconnect(script, globals, report, Ok(()));
+         }
+-        // The engine releases SWD after the disconnect hook.
++        // The engine releases the link after the disconnect hook.
++        arm.jtag_started = false;
+         arm.swj_used = false;
+         self.exchange(&mut arm);
+         result

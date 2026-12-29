@@ -15,11 +15,14 @@ const {decodeXml,optionsFor,parseError}=require("./svd-text.cjs");
 const {forReading}=require("./svd-display.js");
 
 const pageSize=80;
+// Ignore only whole placeholder strings. Preserve vendor formatting and
+// valid field values such as "None", "Reserved" and "N/A".
+const description=value=>value!=null && /^(?:no description(?: available| provided)?[.]?)?$/i.test(value.trim())?"":value;
 const readReason=r=>r.reserved?"保留地址":r.access==="WO"?"只写寄存器":r.readAction?"读取会改变状态":
   peripheralReadIssue(r.address,(r.sizeBits??32)/8);
 const registerBadge=r=>formatFieldAccessBadge(r.access,r.modifiedWriteValues,r.readActionType);
 const fieldInfo=f=>({name:f.name,bits:f.bits,lsb:f.lsb,msb:f.msb,
-  access:formatFieldAccessBadge(f.access,f.modifiedWriteValues,f.readAction),description:f.description,enumeratedValues:optionsFor(f)});
+  access:formatFieldAccessBadge(f.access,f.modifiedWriteValues,f.readAction),description:description(f.description),enumeratedValues:optionsFor(f)});
 async function builtin(chip) {
   const info=Object.hasOwn(devices,chip) && devices[chip];
   if(!info)return;
@@ -61,12 +64,12 @@ class PeripheralBank {
         if(r.reserved)continue;
         const name=p.name+"."+r.name;
         const fields=r.fields??[];
-        const index=[name,hex(r.address),...fields.map(f=>f.name),r.description,
-          ...fields.flatMap(f=>[f.description,...(f.enumeratedValues??[]).map(v=>v.name+" "+(v.description??""))])]
+        const index=[name,hex(r.address),...fields.map(f=>f.name),description(r.description),
+          ...fields.flatMap(f=>[description(f.description),...(f.enumeratedValues??[]).map(v=>v.name+" "+(v.description??""))])]
           .join(" ").toLowerCase();
         entries.push({id:entries.length,index,name,group,r});
       }
-      if(start!==entries.length)groups.push({group,name:p.name,count:entries.length-start,address:p.baseAddress,description:p.description});
+      if(start!==entries.length)groups.push({group,name:p.name,count:entries.length-start,address:p.baseAddress,description:description(p.description)});
     }
     if(file && !entries.length)throw pxText.error("该文件没有可解析的寄存器");
     this.version++;
@@ -79,15 +82,17 @@ class PeripheralBank {
     if(!entry || version!==this.version || id!==entry.id)return;
     const {r,name,group}=entry;
     const blockedKey=readReason(r);
-    return {id,group,name,address:r.address,access:registerBadge(r),size:r.sizeBits??32,description:r.description,
+    return {id,group,name,address:r.address,access:registerBadge(r),size:r.sizeBits??32,description:description(r.description),
       reset:r.resetValue,fields:r.fields?.map(fieldInfo),blockedKey,blocked:blockedKey && pxText(blockedKey)};
   }
-  search({query="",group=-1,start=0}={}){
+  search({query="",group=-1,start=0,favorites}={}){
+    const only=Array.isArray(favorites)?new Set(favorites):null;
     const terms=String(query).toLowerCase().trim().split(/\s+/).filter(Boolean);
     const rows=[],matches=this.info.groups.map(()=>0);
     if(!Number.isSafeInteger(start) || start<0)start=0;
     let total=0;
-    for(const {id,index,group:g} of this.entries){
+    for(const {id,index,group:g,name} of this.entries){
+      if(only && !only.has(name))continue;
       if(!terms.every(t=>index.includes(t)))continue;
       matches[g]++;
       if(group>=0 && group!==g)continue;

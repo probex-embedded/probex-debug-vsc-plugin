@@ -184,9 +184,15 @@ async function discover() {
 // USB identity only. This is a setup action, never part of session_open.
 // The same product/serial prefix can be used by several hardware profiles.
 async function firmwareInfo(serial){
-  const {probe,firmware}=await probeQuery({action:"firmware_info",probe:serial});
-  if(probe!==serial || !Number.isInteger(firmware?.profile_id))return;
-  return {serial,profileId:firmware.profile_id,version:firmware.version,hardware:firmware.hardware_version};
+  const client=new ProbeClient();
+  try {
+    await client.init();
+    const {capabilities}=await client.call("probe_discover",{action:"capabilities",probe:serial});
+    const {probe,firmware}=await client.call("probe_discover",{action:"firmware_info",probe:serial})
+      .catch(()=>({probe:serial}));
+    if(probe!==serial)return;
+    return {serial,capabilities,profileId:firmware?.profile_id,version:firmware?.version,hardware:firmware?.hardware_version};
+  } finally {client.close()}
 }
 
 const {planImage}=require("./plan.cjs");

@@ -101,7 +101,8 @@ class Instruments {
       const channels=await this.rttChannels();
       if(!channels)return false;
       const list={up:terminals(channels.up),down:terminals(channels.down)};
-      const up=choose(list.up,rtt.upChannel),down=choose(list.down,rtt.downChannel);
+      const up=choose(list.up,rtt.upChannel,target.rttPreferences?.up);
+      const down=choose(list.down,rtt.downChannel,target.rttPreferences?.down);
       if(rtt.upChannel!=null && !up || rtt.downChannel!=null && !down){
         Object.assign(rtt,{channels:list,upChannel:list.up[0]?.index,downChannel:list.down[0]?.index,streaming:false});
         this.unsent.clear();

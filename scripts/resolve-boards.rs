@@ -39,7 +39,7 @@ fn main() {
         // The bundled worker resolves the same profile at launch. Keep the
         // scripts out of the JS catalog and out of passive attach.
         let script = original.default_script();
-        let scripted_swd = original.apv2.is_none() && matches!(&script, Ok(Some(s))
+        let scripted_swd = !matches!(original.apv2.as_ref(), Some(probex_cortex::apv2::Mapping::Board)) && matches!(&script, Ok(Some(s))
             if ["DfpConfigureLink", "InitEMU", "ConfigTargetSettings", "InitTarget",
                 "DfpDebugPortSetup", "DfpDebugPortStart", "SetupTarget", "AfterHalt",
                 "ResetTarget", "OnDisconnectTarget"].iter().any(|name| s.has(name)));
@@ -49,7 +49,8 @@ fn main() {
         let routed_swd = original.apv2.as_ref().and_then(|_| {
             let route = probex_cortex::apv2::lookup(&d.part, d.ap).ok()??;
             let route = route.validate(true, true).ok()?;
-            Some(json!({"base":route.base,"secure":route.debug_state().is_some()}))
+            Some(json!({"base":route.base,"secure":route.debug_state().is_some(),
+                "requiresSwdDpidr":matches!(original.apv2.as_ref(),Some(probex_cortex::apv2::Mapping::Board))}))
         });
         let loaders: Vec<_> = d.flash_banks[..first_sequence].iter().zip(&original.banks).map(|(bank, live)| {
             doc.loaders.get(&bank.loader_id).map(|l| json!({
@@ -61,7 +62,7 @@ fn main() {
         devices.push(json!({
             "id":d.id, "vendor":d.vendor, "part":d.part, "core":d.core,
             "processor":d.processor, "ap":d.ap, "family":d.family, "arch":d.arch,
-            "memory_regions":d.memory_regions, "direct_swd":direct_swd, "scripted_swd":scripted_swd, "routed_swd":routed_swd, "loaders":loaders,
+            "jtag":original.jtag_capability(), "bypass":original.default_bypass_ir_bits(), "memory_regions":d.memory_regions, "direct_swd":direct_swd, "scripted_swd":scripted_swd, "routed_swd":routed_swd, "loaders":loaders,
             "flash_banks":&d.flash_banks[..first_sequence],
             "sequence_regions":&d.flash_banks[first_sequence..], "boards":boards
         }));

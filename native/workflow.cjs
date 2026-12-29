@@ -13,13 +13,15 @@ function sourceKey(target,folder){
 }
 // VS Code runs preLaunchTask before the adapter is created. Resolve build
 // outputs here, including extensionless CMake executables from the File API.
-async function cmakeImages(vscode,folder,configuration){
-  if(!folder)return [];
+async function cmakeImages(vscode,folder,configuration,buildDir){
+  if(!folder && !buildDir)return [];
   const {workspace,RelativePattern}=vscode;
-  if(!RelativePattern)return [];
+  if(!RelativePattern && !buildDir)return [];
   const fs=require("node:fs/promises");
   const json=async file=>JSON.parse(await fs.readFile(file,"utf8"));
-  const indexes=await workspace.findFiles(new RelativePattern(folder,"**/.cmake/api/v1/reply/index-*.json"),null);
+  const reply=buildDir && path.join(buildDir,".cmake/api/v1/reply");
+  const indexes=reply?(await fs.readdir(reply).catch(e=>{if(e.code==="ENOENT")return [];throw e})).filter(f=>/^index-.*\.json$/.test(f))
+    .map(f=>({fsPath:path.join(reply,f)})):await workspace.findFiles(new RelativePattern(folder,"**/.cmake/api/v1/reply/index-*.json"),null);
   const dirs=new Map(),images=[];
   for(const {fsPath:file} of indexes){
     const dir=path.dirname(file);
@@ -45,6 +47,31 @@ async function cmakeImages(vscode,folder,configuration){
   }
   return images;
 }
+// A configured tree belongs to its provider. Only configure private trees
+// when their inputs change. CMake handles file dependencies and regeneration.
+async function buildCMake(vscode,folder,plan,configured){
+  const {dir,source,root,exe,env,buildType,configureArgs,label}=plan;
+  const fs=require("node:fs/promises");
+  const invoke=async(args,extra)=>{
+    const task=new vscode.Task({type:"probex",command:args[0]},folder??vscode.TaskScope.Workspace,
+      label+" · "+args[0],"ProbeX",new vscode.ProcessExecution(exe,args,
+        {cwd:root,env:{...env,...extra}}),"$gcc");
+    task.presentationOptions={reveal:vscode.TaskRevealKind.Silent,focus:false};
+    await runTask(vscode,task,plan.signal);
+  };
+  const inputs={exe,env,source,configureArgs,extra:plan.configureEnvironment};
+  const reuse=plan.shared || plan.matches && require("node:util").isDeepStrictEqual(configured.get(dir),inputs);
+  if(!reuse || !(await cmakeImages(vscode,folder,buildType,dir)).length){
+    const query=path.join(dir,".cmake/api/v1/query");
+    await fs.mkdir(query,{recursive:true});
+    await fs.writeFile(path.join(query,"codemodel-v2"),"");
+    await invoke(["-S",source,"-B",dir,...(plan.shared?[]:configureArgs)],plan.configureEnvironment);
+    if(!plan.shared)configured.set(dir,inputs);
+  }
+  await invoke(["--build",dir,"--config",buildType,"--parallel"],plan.buildEnvironment);
+  return cmakeImages(vscode,folder,buildType,dir);
+}
+
 async function isElf(file,machine){
   let handle;
   try{
@@ -92,16 +119,30 @@ async function build(vscode,folder){
     (await window.showQuickPick(available.map(task=>({task,label:task.name,description:task.source})),
       {placeHolder:text("选择构建任务")}))?.task;
   if(!task)return false;
+  return runTask(vscode,task);
+}
+async function runTask(vscode,task,signal){
+  signal?.throwIfAborted();
+  const {tasks}=vscode;
   let finish;
   const done=new Promise(resolve=>{finish=resolve});
   let execution;
+  const cancel=()=>execution.terminate();
   const process=tasks.onDidEndTaskProcess(e=>{if(e.execution===execution)finish(e.exitCode===0)});
   const end=tasks.onDidEndTask(e=>{if(e.execution===execution)finish(false)});
   try{
     execution=await tasks.executeTask(task);
-    if(!await done)throw Error(text("构建未成功，保留当前调试会话"));
+    if(signal?.aborted)cancel();
+    else signal?.addEventListener("abort",cancel,{once:true});
+    const ok=await done;
+    signal?.throwIfAborted();
+    if(!ok){
+      if(task.definition?.type==="probex")
+        await vscode.commands.executeCommand("workbench.actions.view.problems");
+      throw Error(text("构建未成功，保留当前调试会话"));
+    }
     return true;
-  }finally{process.dispose();end.dispose()}
+  }finally{signal?.removeEventListener("abort",cancel);process.dispose();end.dispose()}
 }
 function restoreHardware(saved,folder){
   if(!saved?.probe || !saved.board || saved.remember===false)return;
@@ -121,4 +162,4 @@ function peerChoices(entries,owner){
     .map(({adapter:{target:p}})=>({coreId:p.coreId,ap:p.connection.ap,elf:p.elfPath,
       sourceFileMap:p.sourceFileMap,attach:true}));
 }
-module.exports={peerChoices,isElf,portable,sourceKey,chooseImage,build,restoreHardware,cmakeImages};
+module.exports={buildCMake,runTask,peerChoices,isElf,portable,sourceKey,chooseImage,build,restoreHardware,cmakeImages};

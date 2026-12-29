@@ -126,7 +126,9 @@ window.rtosTools=(()=>{
     const match=query.trim().toLowerCase();
     const rows=os[mode].map((v,i)=>({v,i})).filter(({v})=>{
       if(!match)return true;
-      const words=mode==="tasks"?[v.name,TaskView.state(v),address(v.tcb),address(v.pc),address(v.sp??v.savedSp),v.blockReason,v.frames?.[0]?.name]:
+      const words=mode==="tasks"?[v.name,TaskView.state(v),address(v.tcb),address(v.pc),address(v.sp??v.savedSp),v.blockReason,v.frames?.[0]?.name,
+        TaskView.stack(v).warning,...(os.objects??[]).filter(o=>o.ownerTcb===v.tcb || o.waitingTcbs?.includes(v.tcb))
+          .map(o=>TaskView.objectSummary(o,os))]:
         mode==="objects"?[TaskView.objectSummary(v,os)]:[TaskView.timerSummary(v),address(v.address)];
       return words.join(" ").toLowerCase().includes(match);
     });

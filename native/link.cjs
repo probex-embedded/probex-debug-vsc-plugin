@@ -84,6 +84,15 @@ class CodeLink {
     }
   }
 
+  clear(){
+    this.revealId=(this.revealId??0)+1;
+    this.target=this.session=this.focus=this.redirect=undefined;
+    this.initial?.clear();
+    this.changed?.clear();
+    for(const editor of this.vscode.window.visibleTextEditors)editor.setDecorations(this.hint,[]);
+    this.views.asm?.dispose();
+  }
+
   attach(target,session) {
     const {vscode} = this;
     this.target = target;

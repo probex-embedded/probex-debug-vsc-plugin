@@ -1,0 +1,123 @@
+--- a/crates/probex-runtime/src/engine/mod.rs
++++ b/crates/probex-runtime/src/engine/mod.rs
+@@ -819,6 +819,7 @@
+         respond_to: extensions::Resp<Option<Vec<u8>>>,
+     },
+     ArmPeriodicDump {
++        apv2_base: Option<u64>,
+         clock_hz: u32,
+         ap: u8,
+         regions: Vec<probex_core::ArmPeriodicRegion>,
+--- a/crates/probex-runtime/src/engine/extensions.rs
++++ b/crates/probex-runtime/src/engine/extensions.rs
+@@ -874,6 +874,7 @@
+                 None
+             }
+             EngineCommand::ArmPeriodicDump {
++                apv2_base,
+                 clock_hz,
+                 ap,
+                 regions,
+@@ -882,11 +883,14 @@
+                 strict_frame,
+                 respond_to,
+             } => {
+-                let res = match strict_frame {
+-                    Some(frame) => self.core_session.arm_periodic_dump_strict(
++                let res = match (apv2_base, strict_frame) {
++                    (Some(base), frame) => self.core_session.arm_apv2_periodic_dump_strict(
++                        clock_hz, base, &regions, samples, period_us, frame.unwrap_or(0),
++                    ),
++                    (None, Some(frame)) => self.core_session.arm_periodic_dump_strict(
+                         clock_hz, ap, &regions, samples, period_us, frame,
+                     ),
+-                    None => self
++                    (None, None) => self
+                         .core_session
+                         .arm_periodic_dump(clock_hz, ap, &regions, samples, period_us),
+                 }
+--- a/crates/probex-runtime/src/runtime_ext.rs
++++ b/crates/probex-runtime/src/runtime_ext.rs
+@@ -778,6 +778,7 @@
+             "if_stop_id": if_stop_id,
+         }),
+         EngineCommand::ArmPeriodicDump {
++            apv2_base,
+             clock_hz,
+             ap,
+             regions,
+@@ -793,6 +794,7 @@
+             "samples": samples,
+             "period_us": period_us,
+             "strict_frame": strict_frame,
++            "apv2_base": apv2_base,
+         }),
+         EngineCommand::ArmPeriodicDumpWithRtt {
+             clock_hz,
+@@ -2614,8 +2616,26 @@
+         period_us: u32,
+         strict_frame: Option<u16>,
+     ) -> Result<ArmPeriodicDumpResult, ClientError> {
++        self.arm_periodic_dump_routed(
++            session, clock_hz, ap, None, regions, samples, period_us, strict_frame,
++        )
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub fn arm_periodic_dump_routed(
++        &self,
++        session: SessionId,
++        clock_hz: u32,
++        ap: u8,
++        apv2_base: Option<u64>,
++        regions: Vec<ArmPeriodicRegion>,
++        samples: u16,
++        period_us: u32,
++        strict_frame: Option<u16>,
++    ) -> Result<ArmPeriodicDumpResult, ClientError> {
+         self.call_session(session, "arm_periodic_dump", |respond_to| {
+             EngineCommand::ArmPeriodicDump {
++                apv2_base,
+                 clock_hz,
+                 ap,
+                 regions,
+@@ -3213,6 +3233,7 @@
+ 
+ #[derive(serde::Deserialize)]
+ struct RpcArmPeriodicArgs {
++    apv2_base: Option<u64>,
+     session: SessionId,
+     clock_hz: u32,
+     ap: u8,
+@@ -3838,6 +3859,7 @@
+                 run_session!(
+                     args.session,
+                     ArmPeriodicDump {
++                        apv2_base: args.apv2_base,
+                         clock_hz: args.clock_hz,
+                         ap: args.ap,
+                         regions: args.regions,
+--- a/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
+@@ -137,12 +137,20 @@
+                 .collect::<Result<Vec<_>, ToolError>>()?;
+             let samples_u16 = u16::try_from(sample_count)
+                 .map_err(|_| ToolError::invalid_params("ARM sample_count must fit in u16"))?;
++            // Use the same verified DFP or catalog route as RTT and memory reads.
++            let base = crate::tools::arm_dap::port(ctx, session_id, ap)?;
++            if base.is_some() && !matches!(clock_hz, 20_000_000 | 30_000_000) {
++                return Err(ToolError::invalid_params(
++                    "APv2 timed capture requires a 20 or 30 MHz SWD clock",
++                ));
++            }
+             let dump = ctx
+                 .client
+-                .arm_periodic_dump_with_options(
++                .arm_periodic_dump_routed(
+                     session_id,
+                     clock_hz,
+                     ap,
++                    base,
+                     arm_regions,
+                     samples_u16,
+                     period_us,

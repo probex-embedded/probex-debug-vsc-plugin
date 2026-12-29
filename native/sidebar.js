@@ -13,11 +13,11 @@ const prompts={get files(){return pxText("搜索文件或目录")},get symbols()
 const addressOf=s=>"0x"+s.address.toString(16).toUpperCase().padStart(8,"0");
 const expanded=new Set();
 const section=(name,id,extra="")=>'<details open class="section" id="'+id+'"><summary>'+icon("ChevronRight",14)+name+'<span class="flex"></span>'+extra+'</summary><div class="body"></div></details>';
-let lastConnection;
+let lastConnection,projectLabel;
 function idle(last){
   lastConnection=last;
   const recent=last?`<div class="recent">${last.lost?`<span class="lost" role="status">${pxText("连接中断，已停止采集")}</span>`:`<small>${pxText("上次附加")}</small>`}${text(last.board+" · "+last.core)}${text(last.probe)}${text(last.file?last.file:pxText("未加载 ELF"))}<button data-act="reattach" data-generation="${last.generation}" title="${pxText("沿用上次配置，仅附加，不自动采集")}">${pxText("{0}重新附加",icon("Cable",15))}</button></div>`:"";
-  panel.innerHTML=`<div class="idle">${icon("Probe",26)}<b>ProbeX</b>${recent}<button data-act="configure">${pxText("{0}配置探针、设备与 ELF",icon("Settings",15))}</button><button data-act="nativeDebug">${pxText("运行和调试")}</button></div>`;
+  panel.innerHTML=`<div class="idle"><img src="${document.body.dataset.logo}" width="26" height="26" alt=""><b>ProbeX</b>${projectLabel?text(projectLabel):""}${recent}<button data-act="configure">${pxText("{0}配置探针、设备与 ELF",icon("Settings",15))}</button><button data-act="nativeDebug">${pxText("运行和调试")}</button></div>`;
 }
 function render() {
   const t=index.target;
@@ -167,7 +167,7 @@ window.addEventListener("message",({data})=>{
     for(const file of index.files)if(!file.external)expandPath(file);
     render();
   }else if(data.type==="state")update(data);
-  else if(data.type==="end"){index=scene=null;idle(data.lastAttach)}
+  else if(data.type==="end"){index=scene=null;projectLabel=data.project;idle(data.lastAttach)}
 });
 probeXLocale.onChange(()=>probeXLocale.refresh(panel,()=>{
   if(!index)return idle(lastConnection);

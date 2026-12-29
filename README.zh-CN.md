@@ -7,10 +7,12 @@
 - **ProbeX 自有加速协议**　批量下发断点，减少主机与探针之间的往返。探针定时采样，波形时间轴依据实际采样时刻绘制。
 - **无需 GDB 或 GDB Server**　内置调试运行时和 ELF/DWARF 引擎。沿用现有编译工具链，以及 VS Code 原生断点、调用栈和 Watch。
 - **实时观测**　仅附加不自动停核或复位。运行中查看内存、周期采样、示波器波形和 RTT 日志。
-- **RTOS 分析**　录制或回放 SystemView，用双游标选取区间，分清任务执行、就绪等待与中断抢占。停机后可沿任务栈回到源码。
+- **工程联动**　在 HPM SDK Explorer 选择示例、开发板和构建类型，按 F5 自动构建并调试实际生成的 ELF。独立工程继续使用自己的启动配置。
+- **外设**　展开寄存器即可查看 SVD 原文、位范围和位域说明。
+- **RTOS 分析**　通过 RTT 实时跟随 SystemView，也可录制或回放，用双游标选取区间，分清任务执行、就绪等待与中断抢占。停机后可沿任务栈回到源码。
 - **AI 协作**　选中停机现场或时间区间，把可读摘要和结构化数据交给 VS Code 模型或 ACP 智能体。离线调试无需 AI 账号。
 
-**0.1.0** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
+**0.1.1** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
 
 > [使用手册](docs/USER_GUIDE.md) · [Marketplace 介绍页](MARKETPLACE.md) · [更新记录](CHANGELOG.md) · [目标适配与验证范围](docs/portability/README.md) · [ACP 协作适配器](docs/acp.md)
 

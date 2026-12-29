@@ -128,7 +128,10 @@ async function replay(file,output,token,timeline){
 // accepts STOP/START, a single up channel can only observe an existing stream.
 async function recordSystemView(a,live,file,token,progress,timeline){
   const address=live.target.rttAddress;
-  const active=()=>!token.isCancellationRequested && live.current() && ["attached","running"].includes(a.session.phase);
+  const generation=live.data?.generation;
+  let stopped=false;
+  const current=()=>!stopped && !token.isCancellationRequested && live.current() && live.data?.generation===generation;
+  const active=()=>current() && ["attached","running"].includes(a.session.phase);
   const route=await a.enqueue(async()=>{
     if(!active() || live.mappedRtt || address==null)return;
     const list=await live.rttChannels();
@@ -151,36 +154,48 @@ async function recordSystemView(a,live,file,token,progress,timeline){
     if(data.length!==res.bytes || res.channel!=null && res.channel!==index)throw pxText.error("RTT 上行返回通道或长度不匹配");
     return data;
   });
+  // Keep the decoder and unread RTT bytes across a breakpoint. Never
+  // occupy the adapter queue while stopped or restart a paired stream.
+  async function waitForRun(){
+    while(current() && a.session.phase==="paused")await delay(50);
+    return active();
+  }
   let bytes=0;
   try{
     if(paired){
       await a.enqueue(()=>active() && command(2));
       await delay(80);
       let drained=0;
-      while(active()){
+      while(await waitForRun()){
         const previous=await receive();
+        if(!previous && a.session.phase==="paused")continue;
         if(!previous?.length)break;
         timeline?.feed(previous,-1);
         drained+=previous.length;
         if(drained>capacity)throw Error(pxText("SystemView 未停止"));
       }
-      await a.enqueue(async()=>{
-        if(!active())return;
-        await command(1);
-        live.stopTrace=async()=>{
-          delete live.stopTrace;
-          if(!live.board.client.closed)await command(2);
-        };
-      });
+      while(await waitForRun()){
+        const started=await a.enqueue(async()=>{
+          if(!active())return false;
+          await command(1);
+          live.stopTrace=async()=>{
+            stopped=true;
+            delete live.stopTrace;
+            if(!live.board.client.closed)await command(2);
+          };
+          return true;
+        });
+        if(started)break;
+      }
     }
-    while(active()){
+    while(await waitForRun()){
       const chunk=await receive();
-      if(!chunk)break;
+      if(!chunk)continue;
       if(chunk.length){
-        await file.writeFile(chunk);
         timeline?.feed(chunk,index);
+        if(file)await file.writeFile(chunk);
         bytes+=chunk.length;
-        progress.report({message:bytes+" B"});
+        progress?.report({message:bytes+" B"});
       }else await delay(4);
     }
   }finally{
@@ -239,6 +254,8 @@ function register(vscode,context,command,current,views){
   command("record",async format=>{
     if(busy)return;
     const a=current(),live=a?.ready && a.live;
+    const stream=format==="live";
+    if(stream)format="svdat";
     if(format==="svdat" && !live)throw Error(pxText("处理器运行后可连续接收"));
     const options=[{label:"SWO / ITM",ext:"swo"}];
     if(live)options.unshift({label:pxText("示波器"),ext:"pxscope"},{label:"SystemView · RTT",ext:"svdat"});
@@ -257,6 +274,17 @@ function register(vscode,context,command,current,views){
       const rate=await win.showInputBox({title:"SWO · Baud",value:"2000000",validateInput:s=>/^[1-9]\d*$/.test(s) && +s<=0xffffffff?null:"Baud"});
       if(!rate)return;
       baud=Number(rate);
+    }
+    if(stream){
+      busy=true;
+      const source=cancel=new vscode.CancellationTokenSource();
+      try{
+        const timeline=views.showTimeline(undefined,live,()=>source.cancel());
+        try{await recordSystemView(a,live,null,source.token,null,timeline)}
+        catch(e){timeline.finish(e.message);throw e}
+        timeline.finish();
+      }finally{source.dispose();cancel=undefined;busy=false}
+      return;
     }
     const uri=await win.showSaveDialog({title:label,filters:{ProbeX:[ext]},defaultUri:Uri.file(path.join(require("node:os").homedir(),"probex-"+Date.now()+"."+ext))});
     if(!uri || busy)return;

@@ -40,6 +40,7 @@ input{width:100%;outline:none!important;padding:0;color:var(--text);font-size:12
 .row.folder{padding-left:10px;gap:5px}
 .hint{padding:3px 18px 9px;font:12px var(--vscode-font-family)}
 .idle{display:flex;flex-direction:column;align-items:center;gap:9px;margin:40px 0;color:var(--cyan)}
+.idle>.cut{max-width:calc(100% - 24px);white-space:normal;overflow-wrap:anywhere;text-align:center;line-height:1.5;color:var(--text)}
 .idle .recent{display:grid;gap:4px;width:calc(100% - 32px);max-width:310px;padding:12px;color:var(--text);border-block:1px solid var(--line);margin:6px 0}
 .recent .lost{color:var(--gold);margin-bottom:4px}
 .recent small{color:var(--muted);margin-bottom:3px}

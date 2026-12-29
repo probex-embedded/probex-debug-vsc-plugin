@@ -222,11 +222,28 @@ class DebugInfo {
   }
   // Reuse the image index. Child handles, unlike type records, belong to
   // one physical stop and one stack frame only.
+  fieldsOf(definition){
+    if(!definition)return;
+    const type=definition.structTypeName??definition.typeName;
+    if(!type)return definition.localFields;
+    const types=this.t.image.monitor?.dwarfTypes;
+    const key=type.replace(/\b(const|volatile|struct|union)\s+/g,"").trim();
+    return definition.localFields??types?.[type]?.fields??types?.[key]?.fields;
+  }
+  arrayOf(definition){
+    if(definition.array)return definition.array;
+    if(definition.kind!=="array")return;
+    const type=definition.typeName;
+    const stride=this.t.image.monitor?.dwarfTypes?.[type]?.byteSize??
+      (/^(?:(?:un)?signed )?char$|^u?int8_t$/.test(type)?1:undefined);
+    if(stride && definition.byteSize>0 && definition.byteSize%stride===0)
+      return {count:definition.byteSize/stride,stride,elementTypeName:type};
+  }
   aggregate(frame,name,definition,global=false){
     if(!definition)return;
     const type=definition.structTypeName??definition.typeName;
-    const localFields=definition.localFields??this.t.image.monitor?.dwarfTypes?.[type]?.fields;
-    const array=definition.array;
+    const localFields=this.fieldsOf(definition);
+    const array=this.arrayOf(definition);
     if(!localFields?.length && !array?.count)return;
     const key=JSON.stringify([frame.id,global,name]);
     let object=this.objects.get(key);
@@ -237,6 +254,13 @@ class DebugInfo {
     return this.local(frame,object);
   }
   local(frame,v,format) {
+    if(!v.reason && !v.array && !v.localFields && v.raw && /\*\s*$/.test(v.typeName??"")){
+      const fields=this.fieldsOf({typeName:v.typeName.replace(/\*\s*$/,"")});
+      if(fields?.length){
+        v.ref??=this.handle({frame,v:{...v,localFields:fields,indirect:true}});
+        return {...variable(v.name,display(v,format),v.typeName,v.raw,v.ref),namedVariables:fields.length};
+      }
+    }
     if(!v.reason && (v.array || v.localFields))v.ref??=this.handle({frame,v});
     return {...variable(v.name,display(v,format),v.typeName,v.address,v.ref),
       ...(v.array && {indexedVariables:v.array.count}),...(v.localFields && {namedVariables:v.localFields.length}),
@@ -261,11 +285,11 @@ class DebugInfo {
     const end=a.count>0?Math.min(total,start+a.count):total;
     for(let i=start;i<end;i++){
       const name=v.array?"["+i+"]":v.localFields[i].name;
-      const expression=v.name+(v.array?"":".")+name;
+      const expression=v.name+(v.array?"":v.indirect?"->":".")+name;
       try {
         const field=v.array?{typeName:v.array.elementTypeName??v.typeName?.replace(/\[\d+\]$/,"")}:v.localFields[i];
         const nested=this.aggregate(frame,expression,field,v.global);
-        if(nested){rows.push({...nested,name});continue}
+        if(nested){rows.push({...nested,name,evaluateName:expression});continue}
         if(v.global && this.readMember && this.t.image.bindingInfo?.resolve?.(expression)){
           rows.push({...await this.readMember(expression,a.format),name});
           continue;
@@ -295,10 +319,19 @@ class DebugInfo {
     // An optimized-out local still shadows a global with the same name.
     if(local?.reason)throw Error(root+" · "+display(local));
     let definition=local??this.t.image.bindingInfo?.aggregates?.get(root);
-    if(definition && /^[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)+$/.test(expr)){
-      for(const member of expr.split(".").slice(1)){
-        const fields=definition.localFields??this.t.image.monitor?.dwarfTypes?.[definition.structTypeName??definition.typeName]?.fields;
-        definition=fields?.find(f=>f.name===member);
+    if(definition && /^[a-zA-Z_]\w*(?:(?:\.|->)[a-zA-Z_]\w*|\[\d+\])+$/.test(expr)){
+      for(const [token] of expr.slice(root.length).matchAll(/(?:\.|->)\w+|\[\d+\]/g)){
+        if(token.startsWith("[")){
+          const array=this.arrayOf(definition);
+          definition=array && Number(token.slice(1,-1))<array.count?
+            {typeName:array.elementTypeName??definition.typeName?.replace(/\[\d+\]$/,"")}:undefined;
+        }else{
+          const indirect=token.startsWith("->");
+          const type=definition.typeName??"";
+          if(indirect!==/\*\s*$/.test(type)){definition=undefined;break}
+          const fields=this.fieldsOf(indirect?{typeName:type.replace(/\*\s*$/,"")}:definition);
+          definition=fields?.find(f=>f.name===token.slice(indirect?2:1));
+        }
         if(!definition)break;
       }
       const object=this.aggregate(frame,expr,definition,!local);

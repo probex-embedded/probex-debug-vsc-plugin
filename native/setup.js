@@ -55,26 +55,25 @@
   function target(p, probe) {
     if (state.hardware) {
       const current=result.selected;
-      const catalog=current && !context.boards.some(b=>b.board===current.board)?[current,...context.boards]:context.boards;
-      const chips=[...new Set(catalog.map(t=>t.chip))];
-      const chip=current?.chip??state.chip;
-      const available=catalog.filter(t=>!chip || t.chip===chip);
+      const {vendor,kind,hasChips,hasBoards}=result;
       const cores=current?.cores??[];
       const placeholder=label=>'<option value="" disabled selected>'+label+'</option>';
       const support=current?.support;
       const actions=support && [support.attach && pxText("附加"),support.ram && "RAM",support.flash.length && "Flash"].filter(Boolean).join(" / ");
       const heading=`<div class="heading target-heading">${icon("Cpu",17)}<h2>${pxText("目标设备")}</h2>${current?'<small class="check">'+esc([current.isa,current.vendor,actions].filter(Boolean).join(" · "))+'</small>':""}<button id="catalog" title="${pxText("按芯片、开发板、厂商或内核搜索")}" ${result.scanning?'disabled':''}>${pxText("{0} 搜索全部目标…",icon("Search",14))}</button></div>`;
       const corePicker=cores.length?`<label>${pxText("目标核")}<select id="core" ${cores.filter(c=>c.enabled).length>1?"":'disabled title="'+esc(current.launchHint??cores[0].label)+'"'}>${cores.map(c=>option(c.id,c.attached?c.label+" · "+pxText("已附加"):c.label,state.coreId,!c.enabled)).join("")}</select></label>`:"";
-      if(result.analysisOnly)return heading+'<div class="controls target target-analysis">'+
-        `<label>${pxText("芯片")}<strong>`+esc(chip??pxText("未指定"))+`</strong></label><label>${pxText("开发板")}<strong>`+esc(current?.name??pxText("未指定"))+'</strong></label>'+
-        corePicker+'</div>';
-      return heading+'<div class="controls target hardware-target'+(cores.length>1?" multicore":"")+`"><label>${pxText("芯片")}<select id="chip">`+
-        (chip?"":placeholder(pxText("选择芯片")))+chips.map(id=>option(id,id,chip)).join("")+'</select></label>'+
-        `<label>${pxText("开发板")}<select id="board">`+(current?"":placeholder(pxText("选择开发板")))+available.map(t=>
-          option(t.board,t.name||pxText("未指定"),state.board)).join("")+'</select></label>'+
-        (cores.length>1?corePicker:"")+
-        `<label>${pxText("调试时钟")}<select id="clock" `+(current&&!current.shared?"":"disabled")+'>'+
-        (current?current.clocks.map(v=>option(v,current.link+" · "+v+" MHz",state.clockMHz)).join(""):placeholder("—"))+'</select></label></div>';
+      const picker=(id,label,value,enabled)=>`<label>${label}<button id="${id}" class="target-picker" ${!enabled||result.scanning?"disabled":""}><span>${esc(value)}</span>${icon("Search",13)}</button></label>`;
+      return heading+'<div class="controls target hardware-target">'+
+        picker("vendor",pxText("厂商"),vendor||pxText("选择厂商"),true)+
+        `<label>${pxText("类型")}<select id="targetKind" ${!vendor||result.scanning?"disabled":""}>`+
+        (kind?"":placeholder(pxText("选择类型")))+(hasChips?option("chip",pxText("芯片"),kind):"")+
+        (hasBoards?option("board",pxText("开发板"),kind):"")+'</select></label>'+
+        picker("model",pxText("型号"),current?.name||current?.chip||(kind==="board"?pxText("选择开发板"):kind==="chip"?pxText("选择芯片"):pxText("芯片 / 开发板")),kind)+
+        '</div>'+(current?'<div class="controls target target-processor">'+corePicker+
+        (result.analysisOnly?"":`<label>${pxText("调试接口")}<select id="debugInterface" ${current.shared||!current.links.length?"disabled":""}>`+
+        current.links.map(l=>option(l.id,l.label,state.debugInterface)).join("")+
+        `</select></label><label>${pxText("调试时钟")}<select id="clock" ${current.shared||!current.clocks.length?"disabled":""}>`+
+        current.clocks.map(v=>option(v,v<1?Number((v*1000).toFixed(3))+" kHz":v+" MHz",state.clockMHz)).join("")+'</select></label>')+'</div>':"");
     }
     const group = Object.entries(context.profiles);
     const boards = new Map();
@@ -172,7 +171,7 @@
       offline?pxText("仅打开源码和汇编"):custom?pxText("本地镜像 · 只读调试预览"):state.request==="attach"?pxText("恢复上次停点"):pxText("电机示例 · 从停点 #41 开始");
     const active = document.activeElement;
     const selector = active?.id?"#"+active.id:active?.dataset?Object.keys(active.dataset).map(k=>'[data-'+k+'="'+CSS.escape(active.dataset[k])+'"]').join(""):"";
-    root.innerHTML = '<header><div class="brand">'+icon("Probe",27)+`ProbeX</div><h1>${pxText("调试配置")}</h1>`+
+    root.innerHTML = `<header><div class="brand"><img src="${document.body.dataset.logo}" width="27" height="27" alt="">ProbeX</div><h1>${pxText("调试配置")}</h1>`+
       (context.workspace?'<span class="workspace" title="'+esc(context.workspace)+'">'+icon("Folder",14)+esc(context.workspace)+'</span>':"")+
       (!context.allowDemo?"":context.allowHardware?`<div class="segments source" aria-label="${pxText("调试模式")}"><button data-mode="hardware" aria-pressed="${!!live}">${icon("Cable",14)}${result.analysisOnly?pxText(" 设备目录"):pxText(" 真机")}</button><button data-mode="demo" aria-pressed="${!live}">${pxText("{0} 模拟演示",icon("FlaskConical",14))}</button></div>`:
         `<span class="sim">${pxText("{0} 镜像预览",icon("FlaskConical",14))}</span>`)+
@@ -192,7 +191,7 @@
 
   function canStart() {
     return state && !busy && !result.error && !result.loading && !result.scanning &&
-      (result.analysisOnly || state.probe && result.modes?.[state.request]!==false) && (result.image ||
+      (result.analysisOnly || state.probe && result.selected?.clocks?.length && result.modes?.[state.request]!==false) && (result.image ||
         state.hardware && !result.analysisOnly && state.request==="attach" && result.selected && !state.imageKey);
   }
 

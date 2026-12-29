@@ -1,0 +1,170 @@
+--- a/third_party/probex-backend/crates/probex-core/src/session/arm.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/arm.rs
+@@ -1306,14 +1306,68 @@
+         period_us: u32,
+         samples_per_frame: u16,
+     ) -> Result<ArmPeriodicDumpResult, ProberError> {
++        self.strict_dump_on(
++            clock_hz,
++            MemRoute::V1(ap),
++            regions,
++            samples,
++            period_us,
++            samples_per_frame,
++        )
++    }
++
++    /// Capture a single banked SWD window through an ADIv6 MEM-AP.
++    /// The full component base selects the AP, independently of APSEL.
++    pub fn arm_apv2_periodic_dump_strict(
++        &mut self,
++        clock_hz: u32,
++        base: u64,
++        regions: &[ArmPeriodicRegion],
++        samples: u16,
++        period_us: u32,
++        samples_per_frame: u16,
++    ) -> Result<ArmPeriodicDumpResult, ProberError> {
++        if matches!(
++            self.arm_native.link,
++            Some(probex_proto::NativeDebugTransport::ArmJtag)
++        ) {
++            return Err(ProberError::Protocol(
++                "APv2 periodic capture requires SWD".into(),
++            ));
++        }
++        self.strict_dump_on(
++            clock_hz,
++            MemRoute::V2(base),
++            regions,
++            samples,
++            period_us,
++            samples_per_frame,
++        )
++    }
++
++    fn strict_dump_on(
++        &mut self,
++        clock_hz: u32,
++        route: MemRoute,
++        regions: &[ArmPeriodicRegion],
++        samples: u16,
++        period_us: u32,
++        samples_per_frame: u16,
++    ) -> Result<ArmPeriodicDumpResult, ProberError> {
+         self.require_initialized()?;
+         if samples == 0 {
+             return Err(ProberError::Protocol(
+                 "strict ARM capture requires a positive sample count".into(),
+             ));
+         }
+-        let request =
+-            Self::strict_arm_request(clock_hz, ap, regions, samples, period_us, samples_per_frame)?;
++        let request = Self::strict_arm_request(
++            clock_hz,
++            route,
++            regions,
++            samples,
++            period_us,
++            samples_per_frame,
++        )?;
+         let frames = self.transport.exchange_stream(TUNNEL_ARM, &request)?;
+         Self::parse_strict_arm_frames(regions, samples, period_us, frames)
+     }
+@@ -1335,7 +1389,8 @@
+             ));
+         }
+         let regions = [ArmPeriodicRegion { address, bytes: 4 }];
+-        let request = Self::strict_arm_request(clock_hz, ap, &regions, samples, period_us, 0)?;
++        let request =
++            Self::strict_arm_request(clock_hz, MemRoute::V1(ap), &regions, samples, period_us, 0)?;
+         let rtt_request = paced_rtt_request(clock_hz, ap, rtt);
+ 
+         let mut frames = Vec::new();
+@@ -1389,7 +1444,7 @@
+ 
+     fn strict_arm_request(
+         clock_hz: u32,
+-        ap: u8,
++        route: MemRoute,
+         regions: &[ArmPeriodicRegion],
+         samples: u16,
+         period_us: u32,
+@@ -1402,7 +1457,10 @@
+         }
+         let mut request = vec![ARM_OP_STRICT_DUMP];
+         request.extend_from_slice(&clock_hz.to_le_bytes());
+-        request.push(ap);
++        request.push(match route {
++            MemRoute::V1(ap) => ap,
++            MemRoute::V2(_) => 0,
++        });
+         request.extend_from_slice(&samples.to_le_bytes());
+         request.extend_from_slice(&period_us.to_le_bytes());
+         request.extend_from_slice(&samples_per_frame.to_le_bytes());
+@@ -1411,6 +1469,23 @@
+             request.extend_from_slice(&region.bytes.to_le_bytes());
+         }
+ 
++        if let MemRoute::V2(base) = route {
++            // Only one region plus the LE64 suffix identifies an APv2 request.
++            let r = regions[0];
++            if base & 0xfff != 0
++                || base >> 52 != 0
++                || regions.len() != 1
++                || r.address & 3 != 0
++                || !matches!(r.bytes, 4 | 8 | 12 | 16)
++                || (r.address & 15) + u32::from(r.bytes) > 16
++            {
++                return Err(ProberError::Protocol(
++                    "APv2 capture requires a valid MEM-AP base and one aligned 16-byte window"
++                        .into(),
++                ));
++            }
++            request.extend_from_slice(&base.to_le_bytes());
++        }
+         Ok(request)
+     }
+ 
+@@ -1500,7 +1575,8 @@
+             ));
+         }
+         let regions = [region];
+-        let request = Self::strict_arm_request(clock_hz, ap, &regions, 0, period_us, 0)?;
++        let request =
++            Self::strict_arm_request(clock_hz, MemRoute::V1(ap), &regions, 0, period_us, 0)?;
+         let rtt_request = rtt
+             .map(|config| paced_rtt_request(clock_hz, ap, config))
+             .unwrap_or_default();
+@@ -2573,6 +2649,31 @@
+     }
+ 
+     #[test]
++    fn strict_capture_preserves_ap_selection_and_window() {
++        let base = 0x1234_9876_5000u64;
++        let r = ArmPeriodicRegion {
++            address: 0x2000_0008,
++            bytes: 8,
++        };
++        let encode = |route, regions: &[ArmPeriodicRegion]| {
++            Session::strict_arm_request(20_000_000, route, regions, 16, 200, 16)
++        };
++        let mut legacy = encode(MemRoute::V1(3), &[r]).unwrap();
++        assert_eq!((legacy.len(), legacy[0], legacy[5]), (20, 0x0f, 3));
++        legacy[5] = 0;
++        legacy.extend_from_slice(&base.to_le_bytes());
++        assert_eq!(encode(MemRoute::V2(base), &[r]).unwrap(), legacy);
++        assert_eq!(encode(MemRoute::V1(3), &[r, r]).unwrap().len(), 26);
++        for bad in [base + 1, 1 << 52] {
++            assert!(encode(MemRoute::V2(bad), &[r]).is_err());
++        }
++        assert!(encode(MemRoute::V2(base), &[r, r]).is_err());
++        for (address, bytes) in [(0, 0), (2, 4), (0, 6), (12, 8)] {
++            assert!(encode(MemRoute::V2(base), &[ArmPeriodicRegion { address, bytes }]).is_err());
++        }
++    }
++
++    #[test]
+     fn arm_strict_capture_checks_deadlines_across_frames() {
+         let region = ArmPeriodicRegion {
+             address: 0x2000_0000,

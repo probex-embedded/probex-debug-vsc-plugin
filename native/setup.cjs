@@ -8,8 +8,8 @@ const { profiles, probes } = require("../prototype/targets.js");
 const Elf = require("../prototype/elf.js");
 const { fingerprint, clocks, example, profile, basename, hardwareBoards } = require("./targets.cjs");
 
-const {probeInfo,clockOptions}=require("./devices.cjs");
-const {boardMemoryMap,findTarget,chooseCore,targetModes}=require("./catalog.cjs");
+const {probeInfo,debugLinks,preferredClock}=require("./devices.cjs");
+const {targetVendors,vendorTargets,boardMemoryMap,findTarget,chooseCore,targetModes}=require("./catalog.cjs");
 const {pickTarget}=require("./pick-target.cjs");
 const {resetStage,supportsResetConnect}=require("./drivers.cjs");
 const preference = "probex.debug.bindings";
@@ -192,7 +192,7 @@ function createSetup(context) {
     const requestFor=last=>chosenRequest??(last?.request==="launch"?"launch":"attach");
     const rig = {
       hardware:true, imageKey:options.imageUri ?? (elfPath && Uri.file(elfPath).toString()),
-      request:requestFor(previous),
+      request:requestFor(previous),debugInterface:options.debugInterface??previous.debugInterface,
       remember:previous.remember !== false
     };
     const explicitCore=options.coreId??options.hart;
@@ -208,7 +208,7 @@ function createSetup(context) {
     const panel = window.createWebviewPanel("probex.setup", pxText("ProbeX · 调试配置"), ViewColumn.One, {
       enableScripts:true, retainContextWhenHidden:true, localResourceRoots:[resource("native"), resource("prototype")]
     });
-    panel.iconPath = resource("native/probex.svg");
+    panel.iconPath = resource("native/probex-icon.png");
     language.bind(panel,()=>pxText("ProbeX · 调试配置"));
     const web = panel.webview;
     const src = path => web.asWebviewUri(resource(path));
@@ -235,20 +235,44 @@ function createSetup(context) {
     let workspaceImage;
     const liveFiles = () => directory().filter(f => Uri.parse(f.uri).scheme === "file");
 
-    function clearBoard(chip) {
+    let vendor,kind,models;
+    function browseVendor(value,type){
+      if(vendor!==value)models=value?vendorTargets(value):undefined;
+      vendor=value;
+      kind=type;
+    }
+    function clearBoard() {
       selected=processor=undefined;
       for(const key of ["profile","board","coreId","hart","clockMHz","stopAt","chip","connectUnderReset"])delete rig[key];
-      if(chip)rig.chip=chip;
+      browseVendor();
     }
     const connected=options.connected;
     const sharing=board=>!!connected && rig.request==="attach" && board?.board===connected.board &&
       board.cores.length>1 && (rig.probe??options.probe)===connected.probe.address;
     const inUse=(board,core)=>sharing(board) && connected.aps.includes(core.ap);
     const available=(board,core)=>boardMemoryMap(board.board,core.id).capabilities;
+    function linkChoices(){
+      if(!selected)return [];
+      const caps=devices.find(p=>p.serial===rig.probe)?.firmware?.capabilities;
+      if(sharing(selected)){
+        const id=connected.debugInterface??"swd";
+        return [{id,label:id.toUpperCase(),clocks:[connected.clockMHz]}];
+      }
+      return caps?debugLinks(selected,processor,caps,rig.request):[];
+    }
+    function syncLink(preferred=rig.clockMHz){
+      if(!selected)return;
+      const links=linkChoices();
+      if(!links.length)return;
+      const link=links.find(l=>l.id===rig.debugInterface)??links[0];
+      rig.debugInterface=link.id;
+      rig.clockMHz=preferredClock(link,preferred??selected.clockMHz);
+    }
     function selectBoard(board,preferred,selection) {
       const core=board.cores.find(c=>c.id===selection || c.hart!=null && c.hart===selection);
       const choices=board.cores.filter(c=>available(board,c)[rig.request] && !inUse(board,c));
       processor=choices.includes(core)?core:choices[0]??core??board.cores[0];
+      if(board.board!==selected?.board)browseVendor(board.vendor,board.name?"board":"chip");
       selected=board;
       rig.chip=board.chip;
       rig.board=board.board;
@@ -256,8 +280,8 @@ function createSetup(context) {
       rig.coreId=processor.id;
       if(processor.hart!=null)rig.hart=processor.hart;
       else delete rig.hart;
-      const values=sharing(board)?[connected.clockMHz]:clockOptions(board);
-      rig.clockMHz=values.includes(preferred)?preferred:values[0];
+      rig.clockMHz=preferred??board.clockMHz;
+      syncLink();
     }
     if(target)selectBoard(target,options.clockMHz??previous.clockMHz,
       explicitCore??(target.board===previous.board?previous.coreId??previous.hart:undefined));
@@ -270,11 +294,15 @@ function createSetup(context) {
       const modes=selected && targetModes(selected);
       const support=processor && available(selected,processor);
       const analysisOnly=rig.request==="offline" || !!processor && !(modes.launch || modes.attach);
-      const msg = {type:"preview", devices, scanning, scanError, files:liveFiles(), loading:scanning,
+      const links=linkChoices();
+      const active=links.find(l=>l.id===rig.debugInterface);
+      if(!error && selected && rig.probe && !scanning && !analysisOnly && !active && !scanError)
+        error=pxText.error("探针与目标没有匹配的调试接口");
+      const msg = {type:"preview",vendor,kind,hasChips:!!models?.chip.length,hasBoards:!!models?.board.length, devices, scanning, scanError, files:liveFiles(), loading:scanning,
         state:{...rig,version:++version}, error:error?.message,diagnostic:error?.diagnostic,analysisOnly,modes,
         selected:selected && {board:selected.board,name:selected.name,vendor:selected.vendor,chip:selected.chip,
-          support,part:selected.part,isa:processor.isa,shared:sharing(selected),
-          clocks:sharing(selected)?[connected.clockMHz]:clockOptions(selected),link:processor.connection?.transport.toUpperCase(),
+          support,part:selected.part,isa:processor.name??processor.isa,shared:sharing(selected),
+          links,clocks:active?.clocks??[],
           cores:selected.cores.map(c=>({id:c.id,label:c.label,attached:inUse(selected,c),
             enabled:analysisOnly || available(selected,c)[rig.request] && !inUse(selected,c)})),
           launchHint:selected.launchHint}};
@@ -354,7 +382,9 @@ function createSetup(context) {
       if(!device || device.firmware)return;
       const serial=device.serial;
       const firmware=serial===connected?.probe.address?connected.probe.firmware:
-        await require("./hardware.cjs").firmwareInfo(serial).catch(()=>undefined);
+        await require("./hardware.cjs").firmwareInfo(serial).catch(error=>{
+          if(rig.probe===serial && devices.includes(device))scanError=error.message;
+        });
       // The user can select another probe or refresh while USB is enumerating.
       if(firmware && devices.includes(device) && !lifetime.signal.aborted)
         Object.assign(device,probeInfo(serial,device.product,firmware));
@@ -396,6 +426,7 @@ function createSetup(context) {
       await identifySelection();
       if(token!==revision)return;
       scanning = false;
+      syncLink();
       if(sharing(selected))selectBoard(selected,connected.clockMHz,rig.coreId);
       return inspectHardware(expected);
     }
@@ -407,20 +438,37 @@ function createSetup(context) {
         rig.imageKey = msg.value;
         return inspectHardware();
       }
+      if(msg.type==="vendor" || msg.type==="model"){
+        const token=version;
+        const vendors=msg.type==="vendor";
+        const items=vendors?targetVendors().map(label=>({label,id:label})):models?.[kind];
+        if(!items?.length)return;
+        const choice=await window.showQuickPick(items,{matchOnDescription:true,
+          placeHolder:vendors?pxText("选择厂商"):kind==="chip"?pxText("选择芯片"):pxText("选择开发板")});
+        if(!choice || !live || token!==version)return;
+        msg={type:msg.type,value:choice.id};
+      }
+      if(msg.type==="vendor" || msg.type==="targetKind"){
+        const value=msg.type==="vendor"?msg.value:vendor;
+        const type=msg.type==="targetKind"?msg.value:undefined;
+        clearBoard();
+        browseVendor(value,type);
+        return inspectHardware();
+      }
+      if(msg.type==="model"){
+        const choice=findTarget(msg.value);
+        if(!choice || !models?.[kind]?.some(row=>row.id===choice.board))return;
+        const type=kind;
+        selectBoard(choice,rig.clockMHz);
+        kind=type;
+        return inspectHardware();
+      }
       if(msg.type==="catalog"){
         const token=version;
         const recent=[...new Set(Object.values(savedTargets).reverse().map(c=>c.board))].map(id=>findTarget(id)).filter(Boolean);
         const choice=await pickTarget(window,recent.length?recent:boards,lifetime.signal);
         if(!choice || !live || version!==token)return;
         selectBoard(choice,rig.clockMHz,choice.board===rig.board?rig.coreId:undefined);
-        return inspectHardware();
-      }
-      if (msg.type === "board" || msg.type === "chip") {
-        const catalog=selected && !boards.some(b=>b.board===selected.board)?[selected,...boards]:boards;
-        const choices = catalog.filter(t=>t[msg.type] === msg.value);
-        if (!choices.length) return;
-        if(choices.length===1)selectBoard(choices[0],rig.clockMHz??options.clockMHz);
-        else clearBoard(msg.value);
         return inspectHardware();
       }
       if(msg.type==="probe" && devices.some(p=>p.supported && p.serial===msg.value)){
@@ -430,6 +478,7 @@ function createSetup(context) {
           scanError="";
           const last=Object.values(savedTargets).reverse().find(c=>c.probe===rig.probe);
           rig.request=requestFor(last);
+          rig.debugInterface=options.debugInterface??last?.debugInterface;
           const device=last && findTarget(last.board);
           if(device || switching){
             clearBoard();
@@ -441,6 +490,7 @@ function createSetup(context) {
           }
           await identifySelection();
           if(rig.probe!==msg.value || scanning || lifetime.signal.aborted)return;
+          syncLink();
           return inspectHardware();
         }
       }
@@ -455,7 +505,16 @@ function createSetup(context) {
         return inspectHardware();
       }
       if (msg.type === "remember") rig.remember = !!msg.value;
-      if (msg.type === "clock" && selected && !sharing(selected) && clockOptions(selected).includes(+msg.value)) rig.clockMHz = +msg.value;
+      if(selected && !sharing(selected) && (msg.type==="debugInterface" || msg.type==="clock")){
+        const links=linkChoices();
+        if(msg.type==="debugInterface" && links.some(l=>l.id===msg.value)){
+          rig.debugInterface=msg.value;
+          syncLink();
+        }
+        if(msg.type==="clock" && links.find(l=>l.id===rig.debugInterface)?.clocks.includes(+msg.value))
+          rig.clockMHz=+msg.value;
+        return showHardware();
+      }
       const bare=rig.request==="attach" && !rig.imageKey && processor && !inUse(selected,processor);
       if (!bound && !bare) return inspectHardware();
       const stops=bound?.bindingInfo.stops??[];
@@ -466,7 +525,7 @@ function createSetup(context) {
           msg.profile === rig.profile && msg.probe === rig.probe && msg.request === rig.request) {
         const supported=available(selected,processor);
         const offline=rig.request==="offline" || !supported.launch && !supported.attach;
-        if(!offline && (!rig.probe || !supported[rig.request]))return;
+        if(!offline && (!rig.probe || !supported[rig.request] || !linkChoices().some(l=>l.id===rig.debugInterface && l.clocks.includes(rig.clockMHz))))return;
         if(!bound && offline)return;
         if(bound && !await inspectHardware(bound.fingerprint,true))return;
         if(msg.version!==version || msg.probe!==rig.probe || lifetime.signal.aborted)return;
@@ -538,7 +597,7 @@ function createSetup(context) {
       if (submitting) return;
       if (msg.type === "cancel") return panel.dispose();
       if (msg.type === "ready") {
-        send({type:"init",probes,profiles:metadata,workspace:workspace.name,allowHardware,allowDemo,boards:boards.map(b=>({...b,clocks:clockOptions(b)}))});
+        send({type:"init",probes,profiles:metadata,workspace:workspace.name,allowHardware,allowDemo});
         if (live) return discover();
         scan().catch(()=>{});
         return preview(options.imageUri && !options.profile);
@@ -594,7 +653,7 @@ function createSetup(context) {
     });
     web.html = `<!doctype html><html ${language.attributes()}><head>
       <meta charset="utf-8">
-      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; script-src 'nonce-${nonce}'">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${web.cspSource}; style-src ${web.cspSource}; script-src 'nonce-${nonce}'">
       <meta name="viewport" content="width=device-width,initial-scale=1">
       <link rel="stylesheet" href="${src("native/setup.css")}">
       <script defer nonce="${nonce}" src="${src("prototype/messages.en.js")}"></script>
@@ -602,7 +661,7 @@ function createSetup(context) {
       <script defer nonce="${nonce}" src="${src("prototype/icons.js")}"></script>
       <script defer nonce="${nonce}" src="${src("native/segment-view.js")}"></script>
       <script defer nonce="${nonce}" src="${src("native/setup.js")}"></script>
-    </head><body><main id="setup" aria-label="${pxText("ProbeX 调试配置")}"></main></body></html>`;
+    </head><body data-logo="${src("native/probex-icon.png")}"><main id="setup" aria-label="${pxText("ProbeX 调试配置")}"></main></body></html>`;
     return promise;
   }
   return {open,reselect:request=>active?.request(request),dispose:()=>active?.panel.dispose()};

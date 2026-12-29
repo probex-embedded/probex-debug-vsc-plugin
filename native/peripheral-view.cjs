@@ -32,6 +32,26 @@ function exampleReadings(adapter,bank){
 // Unrelated samples, terminal traffic and Watch updates do not redraw the tree.
 function createPeripheralView({views,getAdapter,openFile,changed,rememberFile}){
   let active,bank,shown,last,selection,fieldIndex,generation;
+  let catalog,serial=0;
+  function preview(chip,plan,file){
+    const key=chip && JSON.stringify([chip,plan?.dfp,plan?.svd,file]);
+    if(key===catalog?.key)return;
+    catalog=key?{key,plan,file,bank:new PeripheralBank(chip),generation:--serial}:undefined;
+    if(!valid(getAdapter()))publish(true);
+  }
+  async function browse(msg){
+    const local=catalog;
+    if(msg.type!=="peripheralPage" || !local || local.generation!==msg.generation)return;
+    const respond=data=>{
+      if(local===catalog && !valid(getAdapter()))
+        views.send("peripherals",{type:"peripheralPage",generation:local.generation,seq:msg.seq,...data});
+    };
+    try{
+      const bank=local.bank;
+      if(!bank.info && !await bank.open(local.file,local.plan))return;
+      respond({info:bank.info,page:bank.search(msg)});
+    }catch(e){respond({error:e.message})}
+  }
   const valid=a=>a && a.ready && a.session.phase!=="detached" && !a.target.local;
   const current=a=>a===active && a===getAdapter() && valid(a);
   const send=msg=>views.send("peripherals",{...msg,generation:active.session.generation});
@@ -40,8 +60,10 @@ function createPeripheralView({views,getAdapter,openFile,changed,rememberFile}){
   function publish(force=false){
     const a=getAdapter();
     if(!valid(a)){
+      const leaving=!!active;
       active=bank=last=selection=shown=fieldIndex=undefined;
-      if(force)views.send("peripherals",{type:"end"});
+      if(force || leaving)views.send("peripherals",catalog?
+        {type:"peripheralState",generation:catalog.generation,version:catalog.bank.version,readings:[],offline:true}:{type:"end"});
       return;
     }
     if(a!==active || generation!==a.session.generation || a.target.hardware && bank!==a.live.peripherals){
@@ -100,6 +122,7 @@ function createPeripheralView({views,getAdapter,openFile,changed,rememberFile}){
   async function receive(msg){
     if(msg.type==="ready")return publish(true);
     const a=active;
+    if(!valid(getAdapter()))return browse(msg);
     if(!current(a) || msg.generation!==a.session.generation)return;
     if(msg.type==="peripheralPage" || a.target.hardware && ["importSvd","builtinSvd"].includes(msg.type))
       return directory(a,msg);
@@ -128,7 +151,7 @@ function createPeripheralView({views,getAdapter,openFile,changed,rememberFile}){
     }
     if(msg.type==="locatePeripheral" && row?.time===msg.time && row)return select(register,true);
   }
-  return {publish,receive};
+  return {publish,receive,preview};
 }
 module.exports={createPeripheralView};
 

@@ -11,6 +11,15 @@ window.registerTools=(()=>{
   const bits=n=>BigInt(hex(n)).toString(2).padStart(32,"0").match(/.{4}/g).join(" ");
   const expanded=new Set();
   let selected;
+  const collapsed=new Set();
+  const pinned=()=>host.getState()?.pins?.[activeTarget.image.machine]??[];
+  function pin(name){
+    const names=new Set(pinned());
+    if(!names.delete(name))names.add(name);
+    const state=host.getState()??{};
+    host.setState({...state,pins:{...state.pins,[activeTarget.image.machine]:[...names]}});
+    matchRegisters();
+  }
   function select(name,reveal=false){
     selected=name;
     if(!$("#regRows"))return;
@@ -111,10 +120,11 @@ window.registerTools=(()=>{
     const decoded=!sidebar && fields?`<div class="csr-fields">${flags(fields,CpuRegisters.annotations(prior?.csr,name))}</div>`:"";
     const info=desc+(fields?" · "+Object.entries(fields).map(([k,v])=>k+"="+v).join("  "):"");
     const state=sidebar?`aria-pressed="${name===selected}"`:`aria-expanded="${open}"`;
-    const hint=sidebar?pxText(" · 点击查看位域与变化，Ctrl+C 复制"):"";
+    const fixed=sidebar && entry.itemPinned;
+    const hint=sidebar?pxText(" · 点击查看位域与变化，Ctrl+C 复制")+(activeTarget.archived?"":pxText(" · Shift+点击加入调试记录")):"";
     const item=`<div class="pxi-record reg-item${name==="pc"?" reg-pc":""}${changed?" reg-changed":""}">
       <button class="pxi-grid" data-register="${esc(name)}" ${state} title="${esc(quote+" · "+info+hint)}">
-        <span class="reg-label">${icon("ChevronRight",12)}<span class="reg-name${alias?" has-alias":""}${pair?" numbered":""}">${esc(pair?.[0]??name)}${alias?` <em>${esc(pair?.[1]??alias)}</em>`:""}</span>${name==="pc"&&sidebar&&compact()&&!comparison&&c.location?`<span class="reg-location">${esc(c.location)}</span>`:""}</span>
+        <span class="reg-label">${sidebar?`<span class="reg-pin" data-pin title="${pxText("固定或取消固定寄存器")}">${fixed?"★":"☆"}</span>`:icon("ChevronRight",12)}<span class="reg-name${alias?" has-alias":""}${pair?" numbered":""}">${esc(pair?.[0]??name)}${alias?` <em>${esc(pair?.[1]??alias)}</em>`:""}</span>${name==="pc"&&sidebar&&compact()&&!comparison&&c.location?`<span class="reg-location">${esc(c.location)}</span>`:""}</span>
         <b class="${changed?"pxi-delta":""}">${esc(fmt(n))}</b>
         ${comparison?`<span class="reg-old">${old===undefined?"—":esc(fmt(old))}</span>`:""}
         <span class="reg-desc" title="${esc(info)}">${esc(info)}</span>
@@ -168,7 +178,7 @@ window.registerTools=(()=>{
     button.disabled=radix==="BIN";
     button.setAttribute("aria-pressed",compact());
     button.title=button.disabled?pxText("二进制使用单列"):pxText("切换紧凑网格和详细列表");
-    const stamp=(current.running?pxText("上次停机"):pxText("当前"))+" #"+c.stop;
+    const stamp=(current.running || activeTarget.archived?pxText("上次停机"):pxText("当前"))+" #"+c.stop;
     const prev=comparison?pxText("对照 #{0}",prior.stop):"";
     const target=[activeTarget.simulated?pxText("模拟"):null,activeTarget.core,activeTarget.access].filter(Boolean).join(" · ");
     const names=query&&regMode!=="diff"?pxText("全部 · {0}",entries.length):
@@ -182,8 +192,14 @@ window.registerTools=(()=>{
       return;
     }
     const groups=bank.groups.map(([id,label])=>({id,label,list:entries.filter(r=>r.group===id)})).filter(g=>g.list.length);
-    const sections=groups.map(g=>`${groups.length>1?`<div class="reg-section">${esc(g.label)} <small>${g.list.length}</small></div>`:""}
-      <div class="reg-bank">${g.list.map(item=>record(c,prior,item)).join("")}</div>`);
+    const favorites=sidebar?new Set(pinned()):new Set();
+    for(const item of entries)item.itemPinned=favorites.has(item.name);
+    const sections=groups.map(g=>{
+      g.list.sort((a,b)=>Number(favorites.has(b.name))-Number(favorites.has(a.name)));
+      const body=`<div class="reg-bank">${g.list.map(item=>record(c,prior,item)).join("")}</div>`;
+      if(groups.length===1)return body;
+      return `<details data-bank="${esc(g.id)}" ${query||!collapsed.has(g.id)?"open":""}><summary class="reg-section">${esc(g.label)} <small>${g.list.length}</small></summary>${body}</details>`;
+    });
     rows.innerHTML=`${sidebar?"":trapLine(c)}<div class="pxi-regs ${comparison?"pxi-compare":""}">${heading}${sections.join("")}</div>`;
     rows.scrollTop=scrollTop;
   }
@@ -222,9 +238,22 @@ window.registerTools=(()=>{
       savePreferences();matchRegisters();
     };
     rows.onclick=e=>{
+      const heading=e.target.closest("summary");
+      if(heading){
+        const group=heading.parentElement;
+        if(group.open)collapsed.add(group.dataset.bank);else collapsed.delete(group.dataset.bank);
+        return;
+      }
       const button=e.target.closest("[data-register]");
       if(!button)return;
       const name=button.dataset.register;
+      if(sidebar && (e.altKey || e.target.closest("[data-pin]")))return pin(name);
+      if(sidebar && e.shiftKey && !activeTarget.archived){
+        const c=reading();
+        host.postMessage({type:"evidence",generation:c.session,stop:c.stop,
+          text:pxText("寄存器 #{0} · {1} = {2} ({3}){4}",c.stop,name,hex(c.registers[name]),c.registers[name],"")});
+        return;
+      }
       if(sidebar)return inspect(name);
       if(!expanded.delete(name))expanded.add(name);
       const detail=button.parentElement.nextElementSibling;

@@ -218,6 +218,7 @@ class HardwareAdapter {
     this.record("ProbeX",s.reason+" #"+s.stop+" · "+hex(snapshot.pc)+(file && line?" · "+file+":"+line:""));
     this.event("stopped",{reason,threadId:1,allThreadsStopped:true,
       ...(reason==="exception" && {description:scene.armException.name,text:scene.armException.flags?.join(", ")}),
+      ...(hit && decision?.counts?.length && {description:s.reason+" · "+pxText("命中 {0} 次",decision.counts.join(" / "))}),
       ...(hit && {hitBreakpointIds:[data?.id??point.id]})});
     this.onChange(this);
   }
@@ -225,6 +226,16 @@ class HardwareAdapter {
   async setPoints(specs,source,kind=source?"source":"instruction") {
     const s=this.session,t=this.target,byLine=kind==="source",byName=kind==="function";
     const file=sourceKey(t,source);
+    const group=byLine?"source:"+source.path:kind;
+    if(specs.length)this.pointSpecs.set(group,{specs,source,kind});
+    else this.pointSpecs.delete(group);
+    // VS Code owns breakpoints in other projects. Preserve their specifications
+    // for symbol reload without scheduling them on this core.
+    if(byLine && !file){
+      if(t.request==="attach" && !s.controlRequested && specs.length)this.pendingPoints.set(group,{specs,source,kind});
+      else this.pendingPoints.delete(group);
+      return {breakpoints:specs.map(({line})=>({verified:false,line,message:pxText("当前 ELF 不包含此源文件")}))};
+    }
     const rules=new Map();
     const entries=specs.map(spec=>{
       let address;
@@ -242,9 +253,6 @@ class HardwareAdapter {
           ...(byName && row.file && t.paths[row.file] && {source:location(t,row.file)})};
       }catch(e){return {verified:false,line:spec.line,message:e.message}}
     });
-    const group=byLine?"source:"+source.path:kind;
-    if(specs.length)this.pointSpecs.set(group,{specs,source,kind});
-    else this.pointSpecs.delete(group);
     if(t.request==="attach" && !s.controlRequested) {
       // DAP sends editor points at startup. Resolve against the local ELF, but
       // defer hardware installation until an explicit pause, retaining IDs.
@@ -252,7 +260,6 @@ class HardwareAdapter {
       for(const p of entries)if(p.verified)Object.assign(p,{verified:false,message:pxText("仅附加 · 手动暂停后启用")});
       return {breakpoints:entries};
     }
-    if(byLine && !file) return {breakpoints:entries};
     const points=entries.filter(item=>item.verified).map(item=>{
       const point=rules.get(item.id);
       return {item,point,pcs:point.addresses??[item.id],installed:[]};

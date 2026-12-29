@@ -1,4 +1,11 @@
-# ProbeX Debug 0.1.0 · Release Notes / 发行说明
+# ProbeX Debug 0.1.1 · Release Notes / 发行说明
+
+- **Projects · 工程** — F5 follows the selected HPM SDK Explorer sample, board and build. 切换工程后自动定位构建产物，保留自定义启动配置。
+- **Connections · 连接** — Interface and clock choices follow probe and target capabilities. 按探针与目标能力选择接口和频率，扩展 ARM JTAG、APv2 及初始化脚本支持。
+- **SystemView** — Live RTT capture uses a rolling memory window and follows pause/continue. 实时采集无需保存文件，停机后继续运行可接续采集。完整历史请使用录制。
+- **Peripherals · 外设** — Browse vendor SVD descriptions and bitfields in Run and Debug. 展开寄存器查看原文和位域，无需读取硬件。
+
+## ProbeX Debug 0.1.0 · Release Notes / 发行说明
 
 **VS Code 1.85+** · Windows x64 · Linux x64 · macOS Apple Silicon (arm64) & Intel (x64) · English / 简体中文
 

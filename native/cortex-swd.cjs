@@ -69,12 +69,12 @@ class CortexBoard extends TargetBoard {
   }
   async open(){
     const {target:t,ap}=this;
-    if(this.connection.mode!=="arm_swd" || !uint(ap) || ap>255 || ap!==t.plan.ap)
+    if(!["arm_swd","arm_jtag"].includes(this.connection.mode) || !uint(ap) || ap>255 || ap!==t.plan.ap)
       throw pxText.error("目标核与 SWD 访问端口不一致");
     const session=await this.client.open();
     this.opened=true;
     const s=session.opened;
-    this.protocol.dpidr=t.dpidr=session.dpidr;
+    this.protocol.dpidr=t.dpidr=session.dpidr??session.idcode;
     this.protocol.clockMHz=s.clock_hz/1e6;
     if(this.connection.apv2 && t.request==="launch")await this.routedCapabilities();
     if(t.request==="attach")return;
@@ -82,7 +82,7 @@ class CortexBoard extends TargetBoard {
     return load.transfer(this);
   }
   // ADIv6 uses the full MEM-AP address. Mirror ProbeX batch_apv2_select
-  // and drain each posted SWD access through RDBUFF in the same batch.
+  // and drain each posted AP access through RDBUFF in the same batch.
   async routedDap(ops){
     const {base}=this.connection.apv2;
     const transfer=(reg_offset,value,ap_not_dp=false)=>({
@@ -90,7 +90,7 @@ class CortexBoard extends TargetBoard {
     });
     const batch=async ops=>{
       const {items}=await this.client.call("register_batch",{mode:"arm_dap",dap_access:"raw",execution:"firmware_required",ops});
-      if(items?.length!==ops.length || items.some((x,i)=>x.status!=="ok" || x.ack!==1 ||
+      if(items?.length!==ops.length || items.some((x,i)=>x.status!=="ok" || (x.ack!==1 && !(this.connection.mode==="arm_jtag" && x.ack===0)) ||
          x.offset!==ops[i].reg_offset || x.ap!==ops[i].ap_not_dp || x.read!==(ops[i].op==="read") ||
          x.read && !uint(x.value)))throw pxText.error("MEM-AP 请求未完整返回");
       return items;

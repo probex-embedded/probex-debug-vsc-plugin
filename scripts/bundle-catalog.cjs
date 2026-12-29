@@ -89,7 +89,7 @@ function compact(doc,variants=[]) {
       if(!indices.has(key))indices.set(key,maps.push(map)-1);
       const programCore=board?d.boards[board.name].program:undefined;
       cores.push({id:d.id,name:d.core,processor:d.processor,ap:d.ap,map:indices.get(key),
-        programCore,dfpLaunch:d.scripted_swd||undefined,swd:d.direct_swd||undefined,apv2:d.routed_swd||undefined,
+        jtag:d.jtag??undefined,bypass:d.bypass||undefined,programCore,dfpLaunch:d.scripted_swd||undefined,swd:d.direct_swd||undefined,apv2:d.routed_swd||undefined,
         banks:(d.direct_swd || d.scripted_swd || d.routed_swd) && programCore!==false?programmingBanks(d,board):undefined});
     }
     if(!cores.length)return;

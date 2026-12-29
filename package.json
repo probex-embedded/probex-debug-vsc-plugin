@@ -8,7 +8,7 @@
   "keywords": ["ProbeX", "embedded", "Cortex-M", "RISC-V", "RTT", "SystemView", "RTOS", "SWD", "JTAG"],
   "description": "%extension.description%",
   "icon": "native/probex-icon.png",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "preview": false,
   "engines": {
@@ -26,6 +26,8 @@
   "main": "./preview-extension.cjs",
   "activationEvents": [
     "onDebugResolve:probex",
+    "onDebugDynamicConfigurations:probex",
+    "workspaceContains:cmake/hpm-sdk-config.cmake",
     "workspaceContains:.probex-demo"
   ],
   "contributes": {
@@ -67,6 +69,9 @@
         }
       }
     },
+    "keybindings": [
+      {"command":"probex.startProject","key":"f5","when":"isWorkspaceTrusted && probex.projectLaunch && debugState == inactive && !inDebugMode && !inQuickOpen && !terminalFocus && !suggestWidgetVisible"}
+    ],
     "commands": [
       {"command":"probex.preview","category":"ProbeX","title":"%cmd.preview%","icon":"$(settings-gear)","enablement":"isWorkspaceTrusted"},
       {"command":"probex.preview.en","category":"ProbeX","title":"Configure Probe, Device and ELF","icon":"$(settings-gear)","enablement":"isWorkspaceTrusted"},
@@ -122,12 +127,12 @@
       {"command":"probex.tools","category":"ProbeX","title":"%cmd.tools%","icon":"$(tools)","enablement":"isWorkspaceTrusted"},
       {"command":"probex.tools.en","category":"ProbeX","title":"Show Debug Tools","icon":"$(tools)","enablement":"isWorkspaceTrusted"},
       {"command":"probex.tools.zh","category":"ProbeX","title":"显示调试工具","icon":"$(tools)","enablement":"isWorkspaceTrusted"},
-      {"command":"probex.showRegisters","category":"ProbeX","title":"%cmd.showRegisters%","icon":"$(chip)","enablement":"probex.hasCpu"},
-      {"command":"probex.showRegisters.en","category":"ProbeX","title":"Show CPU Registers","icon":"$(chip)","enablement":"probex.hasCpu"},
-      {"command":"probex.showRegisters.zh","category":"ProbeX","title":"显示 CPU 寄存器","icon":"$(chip)","enablement":"probex.hasCpu"},
-      {"command":"probex.peripherals","category":"ProbeX","title":"%cmd.peripherals%","icon":"$(circuit-board)","enablement":"probex.hasCpu"},
-      {"command":"probex.peripherals.en","category":"ProbeX","title":"Show Peripheral Registers (SVD)","icon":"$(circuit-board)","enablement":"probex.hasCpu"},
-      {"command":"probex.peripherals.zh","category":"ProbeX","title":"查看外设寄存器（SVD）","icon":"$(circuit-board)","enablement":"probex.hasCpu"},
+      {"command":"probex.showRegisters","category":"ProbeX","title":"%cmd.showRegisters%","icon":"$(chip)","enablement":"probex.hasCpu || probex.lastCpu"},
+      {"command":"probex.showRegisters.en","category":"ProbeX","title":"Show CPU Registers","icon":"$(chip)","enablement":"probex.hasCpu || probex.lastCpu"},
+      {"command":"probex.showRegisters.zh","category":"ProbeX","title":"显示 CPU 寄存器","icon":"$(chip)","enablement":"probex.hasCpu || probex.lastCpu"},
+      {"command":"probex.peripherals","category":"ProbeX","title":"%cmd.peripherals%","icon":"$(circuit-board)","enablement":"probex.hasCpu || probex.hasPeripheralTarget"},
+      {"command":"probex.peripherals.en","category":"ProbeX","title":"Show Peripheral Registers (SVD)","icon":"$(circuit-board)","enablement":"probex.hasCpu || probex.hasPeripheralTarget"},
+      {"command":"probex.peripherals.zh","category":"ProbeX","title":"查看外设寄存器（SVD）","icon":"$(circuit-board)","enablement":"probex.hasCpu || probex.hasPeripheralTarget"},
       {"command":"probex.ai","category":"ProbeX","title":"%cmd.ai%","icon":"$(notebook)","enablement":"isWorkspaceTrusted"},
       {"command":"probex.ai.en","category":"ProbeX","title":"Open Debug Notes","icon":"$(notebook)","enablement":"isWorkspaceTrusted"},
       {"command":"probex.ai.zh","category":"ProbeX","title":"打开调试记录","icon":"$(notebook)","enablement":"isWorkspaceTrusted"},
@@ -339,7 +344,7 @@
         {
           "type": "webview",
           "id": "probex.peripheralRegisters",
-          "when": "isWorkspaceTrusted && probex.hasCpu",
+          "when": "isWorkspaceTrusted && (probex.hasCpu || probex.hasPeripheralTarget)",
           "name": "%views.peripherals%",
           "icon": "native/probex.svg"
         }
@@ -366,7 +371,7 @@
         {
           "type": "webview",
           "id": "probex.registers",
-          "when": "isWorkspaceTrusted && probex.hasCpu",
+          "when": "isWorkspaceTrusted && (probex.hasCpu || probex.lastCpu)",
           "name": "%views.reg%",
           "icon": "native/probex.svg"
         },
@@ -425,6 +430,16 @@
                 "type": "string",
                 "minLength": 1,
                 "description": "%debugger.probe%"
+              },
+              "projectProvider": {"type":"string","description":"%debugger.projectProvider%"},
+              "hpmSdkExplorer": {
+                "type": "boolean",
+                "description": "%debugger.hpmSdkExplorer%"
+              },
+              "debugInterface": {
+                "type": "string",
+                "enum": ["swd", "jtag", "cjtag"],
+                "description": "%debugger.debugInterface%"
               },
               "clockMHz": {
                 "type": "number",
@@ -523,6 +538,16 @@
                 "type": "string",
                 "minLength": 1,
                 "description": "%debugger.probe%"
+              },
+              "projectProvider": {"type":"string","description":"%debugger.projectProvider%"},
+              "hpmSdkExplorer": {
+                "type": "boolean",
+                "description": "%debugger.hpmSdkExplorer%"
+              },
+              "debugInterface": {
+                "type": "string",
+                "enum": ["swd", "jtag", "cjtag"],
+                "description": "%debugger.debugInterface%"
               },
               "clockMHz": {
                 "type": "number",

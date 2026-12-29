@@ -10,6 +10,9 @@
   let generation,simulated,version,info,page,group,query,selected,pending,timer,error,loading,readings;
   let seq=0,groupScroll=0,selectedField;
   const expanded=new Set();
+  let favoritesOnly=false,offline=false;
+  const key=()=>JSON.stringify([info?.chip,info?.device,info?.file]);
+  const favorites=()=>host.getState()?.favorites?.[key()]??[];
   const post=(type,props={})=>host.postMessage({type,generation,...props});
   function reset(){
     clearTimeout(timer);
@@ -17,7 +20,7 @@
     generation=info=page=pending=selected=error=version=undefined;
     groupScroll=0;
     selectedField=undefined;
-    expanded.clear();
+    favoritesOnly=false;expanded.clear();
     group=-1;
     query="";
     readings=new Map();
@@ -26,8 +29,9 @@
   function chrome(){
     root.setAttribute("aria-label",pxText("外设"));
     root.innerHTML=`<header><label>${icon("Search",14)}<input id="svd-search" type="search" value="${esc(query)}" placeholder="${pxText("筛选外设寄存器")}" aria-label="${pxText("筛选外设寄存器")}" title="${pxText("外设、寄存器、位域、说明或地址")}"></label>
-      ${simulated?"":button("import","FolderOpen",pxText("打开 CMSIS-SVD 文件"))}
-      ${info?.file?button("builtin","RotateCcw",pxText("恢复内置")):""}</header>
+      ${simulated?"":`<button data-svd="favorites" title="${pxText("仅显示收藏的寄存器")}" aria-pressed="${favoritesOnly}">${favoritesOnly?"★":"☆"}</button>`}
+      ${simulated||offline?"":button("import","FolderOpen",pxText("打开 CMSIS-SVD 文件"))}
+      ${info?.file&&!offline?button("builtin","RotateCcw",pxText("恢复内置")):""}</header>
       <div id="svd-message" role="status" hidden></div>
       <div id="svd-group" hidden></div>
       <nav id="svd-tree" aria-label="${pxText("外设列表")}"></nav>
@@ -41,6 +45,7 @@
     const caption=$("#svd-status");
     caption.textContent=loading?pxText("加载外设描述…"):simulated?pxText("模拟外设"):
       info?.file || (info?.device?[info.device,pxText("内置 SVD")].join(" · "):pxText("无内置 SVD"));
+    if(offline && !loading)caption.textContent+=" · "+pxText("离线");
     caption.title=[info?.device,info?.chip!==info?.device && info?.chip && pxText("当前芯片 {0}",info.chip),info?.file,
       info?.device && !simulated && pxText("按需读取")].filter(Boolean).join(" · ");
   }
@@ -49,7 +54,7 @@
     error=undefined;
     loading=true;
     status();
-    post(type,{start,query,group,seq:++seq});
+    post(type,{start,query,group,seq:++seq,favorites:favoritesOnly?favorites():undefined});
   }
   function children(r,item,description){
     const fields=(r.fields??[]).map((f,i)=>{
@@ -58,7 +63,8 @@
       const value=observed?(SvdDisplay.label(f,observed)??observed.value):"—";
       return `<button class="entry field" data-svd="inspect" data-field-index="${i}" id="svd-row-${r.id}-${i}"
           title="${esc(caption)}" aria-label="${esc(caption)}" aria-current="${selected===r.id && selectedField===i}">
-        <small>[${esc(f.bits)}]</small><span>${esc(f.name)}</span><code>${esc(value)}</code></button>`;
+        <small>[${esc(f.bits)}]</small><span>${esc(f.name)}</span><code>${esc(value)}</code></button>
+        ${f.description?`<div class="svd-brief field-note">${esc(f.description)}</div>`:""}`;
     }).join("");
     return `<div class="svd-children" id="svd-children-${r.id}">${description?`<div class="svd-brief" title="${esc(description)}">${esc(description)}</div>`:""}${fields}</div>`;
   }
@@ -77,7 +83,8 @@
     return `<div data-reg-id="${r.id}"><div class="register" aria-current="${selected===r.id}">
       ${chevron}<button class="entry" data-svd="inspect" id="svd-reg-${r.id}" title="${esc(title)}" aria-label="${esc(title)}">
         <span>${esc(label)}</span><code class="svd-value${changed?" changed":""}">${value}</code></button>
-      ${simulated?"":button("read",blocked?"Lock":"RefreshCw",read,blocked||pending!=null?"disabled":"")}
+      ${simulated?"":`<button data-svd="favorite" title="${pxText("固定或取消固定寄存器")}">${favorites().includes(r.name)?"★":"☆"}</button>`}
+      ${simulated||offline?"":button("read",blocked?"Lock":"RefreshCw",read,blocked||pending!=null?"disabled":"")}
       ${item?button("cite","Pin",pxText("将读数加入调试记录")):""}
     </div>${open?children(r,item,description):""}</div>`;
   }
@@ -88,11 +95,12 @@
     const pos=tree.scrollTop,focused=tree.contains(document.activeElement)?document.activeElement:null;
     const focusId=focused?.closest("[data-reg-id]")?.dataset.regId;
     const focusGroup=focused?.dataset.svdGroup;
-    const groups=group===-1 && !query.trim() && !simulated;
+    const groups=group===-1 && !query.trim() && !simulated && !favoritesOnly;
     crumb.hidden=group<0;
     if(group>=0){
       const g=info.groups[group];
-      crumb.innerHTML=`<button data-svd="back" title="${pxText("所有外设")}">${icon("ArrowLeft",14)} ${esc(g.name)} <small>${hex(g.address)}</small></button>`;
+      const note=g.description && g.description!==g.name?g.description:"";
+      crumb.innerHTML=`<button data-svd="back" title="${pxText("所有外设")}">${icon("ArrowLeft",14)} ${esc(g.name)} <small>${hex(g.address)}</small></button>${note?`<div class="svd-brief">${esc(note)}</div>`:""}`;
     }
     const count=$("#svd-count");
     count.textContent=groups?pxText("{0} 个外设",info.groups.length):page.total?(page.start+1)+"–"+(page.start+page.rows.length)+" / "+page.total:"0";
@@ -136,6 +144,20 @@
     const id=Number(b.closest("[data-reg-id]")?.dataset.regId);
     const ref={id,version:page?.version};
     switch(b.dataset.svd){
+      case "favorites":
+        favoritesOnly=!favoritesOnly;
+        group=-1;
+        b.textContent=favoritesOnly?"★":"☆";
+        b.setAttribute("aria-pressed",favoritesOnly);
+        return request();
+      case "favorite":{
+        const name=page.rows.find(r=>r.id===id)?.name;
+        if(!name)return;
+        const pins=new Set(favorites()),state=host.getState()??{};
+        if(!pins.delete(name))pins.add(name);
+        host.setState({...state,favorites:{...state.favorites,[key()]:[...pins]}});
+        return favoritesOnly?request():refresh();
+      }
       case "import":return request(0,"importSvd");
       case "builtin":return request(0,"builtinSvd");
       case "back":return back();
@@ -146,12 +168,17 @@
         refresh();
         return;
       case "inspect":
+        if(offline){
+          if(b.dataset.fieldIndex==null){
+            if(!expanded.delete(id))expanded.add(id);
+            refresh();
+          }
+          return;
+        }
         selected=id;
         selectedField=b.dataset.fieldIndex==null?undefined:Number(b.dataset.fieldIndex);
-        root.querySelectorAll(".register,.field").forEach(el=>{
-          const here=+el.closest("[data-reg-id]").dataset.regId===id;
-          el.setAttribute("aria-current",here && (!el.classList.contains("field") || +el.dataset.fieldIndex===selectedField));
-        });
+        expanded.add(id);
+        refresh();
         return post("inspectPeripheral",{...ref,fieldIndex:selectedField});
       case "read":
         if(pending!=null)return;
@@ -196,6 +223,7 @@
         reset();
         generation=m.generation;
         simulated=m.simulated;
+        offline=!!m.offline;
         chrome();
         request();
       }
@@ -218,6 +246,7 @@
     }
     if(m.type==="locatePeripheral" && m.version===version){
       selected=m.register.id;
+      expanded.add(selected);
       selectedField=m.fieldIndex;
       const el=$('[data-reg-id="'+selected+'"]');
       if(el){
@@ -225,6 +254,7 @@
         $('[data-reg-id="'+selected+'"]').scrollIntoView({block:"nearest"});
       }else{
         group=-1;
+        if(favoritesOnly){favoritesOnly=false;chrome()}
         query=m.register.name;
         $("#svd-search").value=query;
         request();
@@ -237,8 +267,9 @@
     const replace=info && m.info.version!==info.version;
     const previous=group;
     const wasGroup=page?.group;
-    if(replace){query="";group=-1;pending=selected=selectedField=undefined;expanded.clear();groupScroll=0}
+    if(replace){favoritesOnly=false;query="";group=-1;pending=selected=selectedField=undefined;expanded.clear();groupScroll=0}
     info=m.info;page=m.page;
+    if(offline)version=info.version;
     if(replace)chrome();else refresh();
     const tree=$("#svd-tree");
     tree.scrollTop=group===-1 && !query.trim()?groupScroll:0;

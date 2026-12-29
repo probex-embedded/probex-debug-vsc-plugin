@@ -20,7 +20,7 @@ if (!Object.hasOwn(tabs,tab)) tab = "scope";
 let inlineAI=false;
 let messages = [], evidence = [], draft = "", current, previous, lastPause;
 window.sendLive=msg=>{
-  if(current?.hardware)host.postMessage({...msg,generation:state.scene.generation});
+  if(current?.hardware && !activeTarget?.archived)host.postMessage({...msg,generation:state.scene.generation});
 };
 window.citeLive=(text,windowId,rtos)=>{
   if(windowId!=null) {
@@ -201,9 +201,11 @@ function handoff(){
 }
 let historyScope,historyFrame;
 function renderHistory(panel){
-  const available=state.stopTitle?["registers"]:[];
+  const available=state.stopTitle && !state.transient?["registers"]:[];
   if(state.stopTitle && Object.keys(current.variables??{}).length)available.push("watch");
   if(state.windows.length)available.push("scope","sampling");
+  if(state.transient && state.cpu?.reading)available.push("details");
+  if(!available.length)available.push("timeline");
   if(!available.includes(tab))tab=available[0];
   historyFrame??=state.windows[0];
   const title=waveTab()?state.title:state.stopTitle;
@@ -213,7 +215,16 @@ function renderHistory(panel){
     ${available.map(key=>`<button class="${key===tab?"chosen":""}" aria-pressed="${key===tab}" data-action="tab" data-value="${key}">${icon(tabs[key][0],15)}${key==="watch"?pxText("全局变量"):tabs[key][1]}</button>`).join("")}
     </div><strong title="${esc(title)}">${esc(title)}</strong>
     ${choose?`<select id="saved-window" aria-label="${pxText("已保存的采样窗口")}">${state.windows.map((f,i)=>`<option value="${i}" ${f===historyFrame?"selected":""}>${state.recording?new Date(f.time).toLocaleTimeString():i?pxText("引用"):pxText("最新")} #${f.id}</option>`).join("")}</select>`:""}
-    <button class="link" ${state.recording?"hidden":""} data-action="openJson">${pxText("查看 JSON {0}",icon("ArrowUpRight",13))}</button></div><div id="panel-content"></div>`;
+    <button class="link" ${state.recording||state.transient?"hidden":""} data-action="openJson">${pxText("查看 JSON {0}",icon("ArrowUpRight",13))}</button></div><div id="panel-content"></div>`;
+  if(tab==="timeline"){
+    $("#panel-content").innerHTML="";
+    return;
+  }
+  if(tab==="details"){
+    $("#panel-content").innerHTML=window.registerDetails.render();
+    window.registerDetails.mount();
+    return;
+  }
   if(!waveTab()){
     const view=tab==="watch"?window.monitorTools:window.liveTools;
     $("#panel-content").innerHTML=view.render(tab,state.instruments);
@@ -242,9 +253,10 @@ function renderPanel(){
   historyScope?.dispose();
   window.liveScope?.dispose();
   const panel=$("#panel");
+  panel.classList.toggle("history",!!activeTarget?.archived);
   if(!state){
     panel.innerHTML=`<div class="panel-head"><div class="panel-tabs">${instrumentTab("timeline")}</div></div>
-      <div class="idle">${icon("Probe",28,"cyan")}<b>${pxText("ProbeX 调试工具")}</b>
+      <div class="idle"><img src="${document.body.dataset.logo}" width="28" height="28" alt=""><b>${pxText("ProbeX 调试工具")}</b>
       <button class="primary" data-action="configure">${pxText("{0} 配置探针、设备与 ELF",icon("Settings",14))}</button></div>`;
     scope.mount();
     return;
@@ -334,10 +346,12 @@ window.addEventListener("message",({data})=>{
       else if(tab!=="ai")window.liveTools.update(data.instruments);
     }
   }else if(data.type==="end"){
+    historyFrame=undefined;
     activeTarget=session=state=null;
     messages=[];draft="";evidence=[];current=previous=lastPause=null;
     closeModal();renderPanel();
   }else if(data.type==="state"){
+    if(activeTarget?.archived && !data.target.archived)historyFrame=undefined;
     const next=assistant.context(data);
     const changed=current?.session!==next.session;
     const sameStop=!changed && state.scene.stop===data.scene.stop && state.scene.phase===data.scene.phase;

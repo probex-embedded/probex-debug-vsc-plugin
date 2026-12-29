@@ -7,10 +7,11 @@
 - **ProbeX acceleration protocol** — Batch breakpoint operations and let the probe time each sample. Fewer host round trips, with waveform timestamps independent of editor refreshes.
 - **No GDB or GDB server** — The ProbeX runtime and Insight ELF/DWARF engine are built in. Keep your compiler, build system and native VS Code debug controls.
 - **Live observation** — Attach without automatically halting or resetting the target. Plot variables, compare memory and follow RTT logs while firmware runs.
-- **RTOS analysis** — See when tasks ran, how long they waited and where interrupts took over. Follow a stopped task into its call stack and source.
+- **Project integration** — With HPM SDK Explorer, select a sample, board and build type, then press F5. ProbeX finds the built ELF. Standalone projects keep their own launch configuration.
+- **RTOS analysis** — Follow live SystemView over RTT without saving a recording. See when tasks ran, how long they waited and where interrupts took over. Follow a stopped task into its call stack and source.
 - **AI collaboration** — Share a selected stop or timeline interval with a VS Code language model or an ACP agent. The model gets structured data alongside the summary you can read.
 
-**0.1.0** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
+**0.1.1** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
 
 > [User Guide](docs/USER_GUIDE.md) · [Marketplace Overview](MARKETPLACE.md) · [Changelog](CHANGELOG.md) · [Target Support & Portability](docs/portability/README.md) · [ACP Integration](docs/acp.md)
 
@@ -21,7 +22,7 @@
 - **Capture** — Trigger on an edge, overlay a reference waveform, measure with cursors and export CSV or VCD. Use SEGGER RTT or record SWO/ITM traffic.
 - **Analyze** — Filter SystemView tasks and interrupts. Compare execution time, ready waits and preemptions within an interval. Task inspection supports FreeRTOS, RT-Thread, ThreadX and µC/OS-III.
 - **Locate** — Set a data watchpoint to find a writer. On supported targets, Flash software breakpoints take over when hardware slots fill up.
-- **Switch contexts** — Select a core and stack frame in Call Stack to follow Watch, registers and mixed source/disassembly. Inspect peripheral bitfields using SVD.
+- **Switch contexts** — Select a core and stack frame in Call Stack to follow Watch, registers and mixed source/disassembly. Expand peripheral registers to read SVD descriptions and bitfields in the vendor’s original language.
 
 ![SystemView task and interrupt tracks with interval statistics](docs/marketplace/timeline.png)
 

@@ -20,6 +20,14 @@ window.liveTools = (() => {
     follow=true;errorsOnly=false;filter=tx="";
   }
   reset();
+  const bookmarkKey=()=>JSON.stringify([activeTarget.board,activeTarget.coreId,activeTarget.image?.name]);
+  const bookmarks=()=>host.getState()?.bookmarks?.[bookmarkKey()]??[];
+  function symbolOptions(){
+    const marked=bookmarks();
+    const option=(n,label)=>`<option value="${esc(n)}">${esc(label)}</option>`;
+    return option("",pxText("符号"))+marked.map(n=>option(n,"★ "+n)).join("")+
+      [...symbols].filter(([name,a])=>a!=null && !marked.includes(name)).map(([n])=>option(n,n)).join("");
+  }
   function memory(data){
     const m=data.memory;
     const lengths=[64,128,256,512,1024];
@@ -28,7 +36,8 @@ window.liveTools = (() => {
       '<option value="'+esc(value)+'" '+(value===selected?"selected":"")+'>'+esc(label(value))+'</option>').join("");
     return `<div class="li-view"><form id="ramForm" class="li-bar">
       <input id="ramAddress" autocomplete="off" spellcheck="false" aria-label="${pxText("内存地址或符号")}" placeholder="${pxText("地址或符号")}" value="${addr(m?.address??data.ram)}">
-      <select id="ramSymbol" aria-label="${pxText("按 ELF 符号定位")}"><option value="">${pxText("符号")}</option>${options([...symbols.keys()].filter(n=>symbols.get(n)!=null),"",n=>n)}</select>
+      <select id="ramSymbol" aria-label="${pxText("按 ELF 符号定位")}">${symbolOptions()}</select>
+      <button type="button" data-action="ram-bookmark" title="${pxText("添加或移除地址书签")}">☆</button>
       <button type="button" data-action="ram-map" title="${pxText("查看内存映射与 ELF 段")}">${pxText("{0} 映射",icon("ListTree",14))}</button>
       <button class="primary" type="submit">${pxText("读取")}</button>
       <select id="ramLength" aria-label="${pxText("读取字节数")}">${options(lengths,m?.bytes.length??128,n=>n+" B")}</select>
@@ -382,7 +391,7 @@ window.liveTools = (() => {
     addressEntries=entries;
     for(const [name,address] of entries)symbols.set(name,address);
     const select=$("#ramSymbol");
-    if(select)select.innerHTML=`<option value="">${pxText("符号")}</option>${[...symbols].filter(([,a])=>a!=null).map(([n])=>'<option value="'+esc(n)+'">'+esc(n)+'</option>').join("")}`;
+    if(select)select.innerHTML=symbolOptions();
   }
   function render(tab,data){
     if(tab==="registers")return window.registerTools.render();
@@ -411,6 +420,16 @@ window.liveTools = (() => {
     switch(button.dataset.action){
       case "trap-pc":return window.sendLive({type:"go",address:Number(button.dataset.value)});
       case "reg-copy":return copy(button.dataset.value,pxText("读数"));
+      case "ram-bookmark":{
+        const name=$("#ramAddress").value.trim();
+        if(!name)return;
+        const state=host.getState()??{},marked=new Set(bookmarks());
+        if(!marked.delete(name))marked.add(name);
+        host.setState({...state,bookmarks:{...state.bookmarks,[bookmarkKey()]:[...marked]}});
+        $("#ramSymbol").innerHTML=symbolOptions();
+        button.textContent=marked.has(name)?"★":"☆";
+        return;
+      }
       case "ram-map":{
         const input=inputAddress();
         const address=ram && input===ram.address?selection:input;

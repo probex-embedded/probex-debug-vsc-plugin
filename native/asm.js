@@ -255,6 +255,7 @@ function loadImage(msg) {
   bound = new Set(msg.bound);
   traceAddresses = msg.traceAddresses && new Set(msg.traceAddresses);
   thumb = /thumb|arm/i.test(msg.decoder + " " + msg.isa);
+  past.length=future.length=0;
   byAddress.clear();
   lineAddresses.clear();
   labels.clear();
@@ -312,8 +313,14 @@ window.addEventListener("message", ({data}) => {
     render(move);
   }
 });
-function navigate(address, locateSource = false) {
+const past=[],future=[];
+function navigate(address, locateSource = false, replay=false) {
   if (!byAddress.has(address)) return notify(pxText("地址不在 ELF 的指令起点上"));
+  if(!replay && selected!==address && byAddress.has(selected)){
+    past.push(selected);
+    if(past.length>128)past.shift();
+    future.length=0;
+  }
   selected = address;
   render(true);
   // A missing DWARF path should not interrupt keyboard or address browsing.
@@ -458,6 +465,11 @@ document.addEventListener("keydown", e => {
     e.preventDefault();
     search.focus();
     search.select();
+  }
+  if(e.altKey && ["ArrowLeft","ArrowRight"].includes(e.key) && e.target!==search){
+    const [from,to]=e.key==="ArrowLeft"?[past,future]:[future,past];
+    if(from.length){e.preventDefault();to.push(selected);navigate(from.pop(),true,true)}
+    return;
   }
   if (e.key === "Escape") setHistory(false);
   if (e.target !== listing) return;

@@ -30,7 +30,7 @@ button { display:inline-flex; align-items:center; justify-content:center; gap:6p
 button:disabled { opacity:.57; cursor:default }
 button:not(:disabled):hover { background:var(--hover) }
 :focus-visible { outline:1.5px solid var(--vscode-focusBorder,var(--blue)); outline-offset:2px }
-select {
+select, .target-picker {
   background:var(--vscode-dropdown-background,#333);
   color:var(--vscode-dropdown-foreground,var(--text)); padding:0 8px;
   border:1px solid var(--vscode-dropdown-border,var(--line)); width:100%;
@@ -94,8 +94,10 @@ section { padding-left:var(--gap); min-width:0 }
 .controls { display:grid; gap:10px; grid-template-columns:minmax(0,1fr) auto }
 .target { grid-template-columns:minmax(0,1fr) minmax(137px,31%) }
 .target label { display:grid; gap:5px }
+.target-picker { justify-content:space-between; font-size:13px }
+.target-picker span { overflow:hidden; text-overflow:ellipsis }
 .target select { font-size:13px }
-.hardware-target { grid-template-columns:minmax(0,1fr) minmax(0,1.35fr) minmax(130px,1fr) }
+.hardware-target { grid-template-columns:minmax(0,1fr) minmax(100px,.65fr) minmax(0,1.45fr) }
 .plan { margin-top:10px; background:var(--side); border-radius:5px; font-size:12px; }
 .plan summary { padding:10px 12px; color:var(--blue); cursor:pointer; line-height:1.6; }
 .plan summary:focus-visible { outline:1px solid var(--vscode-focusBorder); }
@@ -212,7 +214,7 @@ footer { border-top:1px solid var(--line); padding-top:18px }
   .remember { width:100% }
   .saved { display:none }
 }
-.hardware-target.multicore {grid-template-columns:repeat(2,minmax(0,1fr))}
+.target-processor { margin-top:10px;grid-template-columns:minmax(0,1.6fr) minmax(105px,1fr) minmax(100px,1fr) }
 
 /* Keep the action and connection mode visible while inspecting segment details. */
 @media(min-width:701px) {

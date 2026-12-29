@@ -5,7 +5,7 @@ const {text:pxText}=require("../prototype/i18n.js");
 function canShareSwd(a,b){
   return (a?.request==="attach" || a?.request==="launch") && b?.request==="attach" &&
     a.driver==="cortex-swd" && b.driver===a.driver &&
-    a.connection?.mode==="arm_swd" && b.connection?.mode===a.connection.mode &&
+    ["arm_swd","arm_jtag"].includes(a.connection?.mode) && b.connection?.mode===a.connection.mode &&
     a.probe.address===b.probe.address && a.clock===b.clock &&
     (a.board===b.board || !!a.plan.dfp && a.plan.dfp===b.plan.dfp) && a.plan.chip===b.plan.chip && a.coreId!==b.coreId &&
     Number.isInteger(b.connection.ap) && b.connection.ap!==a.connection.ap;
@@ -50,7 +50,9 @@ class SwdLink {
         if(link.session)return link.session;
         await client.init();
         count("session_open");
-        const session=await client.call("session_open",{probe:target.probe.address,mode:"arm_swd",
+        const {mode,bypass_ir_bits}=target.connection;
+        const session=await client.call("session_open",{probe:target.probe.address,mode,
+          ...(mode==="arm_jtag" && {bypass_ir_bits}),
           ...(target.request==="launch" && target.connection.dfpLaunch && {
             dfp_launch:true,processor:target.plan.processor,dfp:target.plan.dfp,
             vendor:target.plan.dfp?undefined:target.plan.vendor}),
@@ -58,8 +60,9 @@ class SwdLink {
           ap,board:target.plan.chip,clock_hz:target.clock*1e6});
         link.opened=true;
         const s=session.opened;
-        if(s?.probe!==target.probe.address || s.arm_ap!==ap || s.arch!=="arm_swd" || session.swd_ack!==1)
-          throw pxText.error("探针返回的 SWD 连接与所选目标不一致");
+        if(s?.probe!==target.probe.address || s.arm_ap!==ap || s.arch!==mode ||
+           (mode==="arm_jtag"?!session.idcode:session.swd_ack!==1))
+          throw pxText.error("探针返回的调试接口与所选目标不一致");
         return link.session=session;
       }),
       call:(name,args={})=>link.serialize(()=>{

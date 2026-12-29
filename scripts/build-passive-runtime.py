@@ -519,6 +519,16 @@ def build(host, test, platform="linux-x64"):
                     str(ROOT / "scripts/rv-triggers.patch")], cwd=work, check=True)
     subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/dwt-receipt.patch")], cwd=work, check=True)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
+                    str(ROOT / "scripts/arm-jtag-dfp.patch")], cwd=work, check=True)
+    # The pinned backend predates APv2 STRICT_DUMP. A newer checkout can
+    # already provide the same API.
+    arm = work / "third_party/probex-backend/crates/probex-core/src/session/arm.rs"
+    if "pub fn arm_apv2_periodic_dump_strict(" not in arm.read_text():
+        subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
+                        str(ROOT / "scripts/apv2-strict-backend.patch")], cwd=work, check=True)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
+                    str(ROOT / "scripts/apv2-periodic.patch")], cwd=work, check=True)
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"), CARGO_PROFILE_DEV_DEBUG="0",
                CARGO_INCREMENTAL="0", RUSTFLAGS=f"--remap-path-prefix={work}=probex-host-tools")
     env.pop("PROBEX_BUNDLE_VERSION", None)

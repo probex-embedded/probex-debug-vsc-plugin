@@ -13,7 +13,7 @@ function update(packet){
   const next=packet.current;
   const same=current && current.session===next.session;
   // An edit refreshes the snapshot without advancing the stop counter.
-  if(same && current.stop===next.stop && current.running===next.running && current.identity===next.identity)return;
+  if(same && activeTarget.archived===packet.target.archived && current.stop===next.stop && current.running===next.running && current.identity===next.identity)return;
   const focus=same && root.contains(document.activeElement)?document.activeElement:null;
   const selection=focus?.id==="regSearch"?[focus.selectionStart,focus.selectionEnd]:null;
   if(!same)window.registerTools.reset();

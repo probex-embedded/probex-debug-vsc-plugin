@@ -31,7 +31,7 @@ function typedCatalog(image,metadata) {
   const {bindingInfo:info,plan}=image;
   const symbols=new Map(),defs=new Map();
   for(const v of image.symbols){
-    if(v.type!=="OBJECT" || !v.size || isRttSymbol(v.name) || ramBus(plan,v.address,v.size)==null)continue;
+    if(v.type!=="OBJECT" || !v.size || ramBus(plan,v.address,v.size)==null)continue;
     const old=symbols.get(v.name);
     if(old===null || old && (old.address!==v.address || old.size!==v.size))symbols.set(v.name,null);
     else symbols.set(v.name,v);
@@ -65,7 +65,7 @@ function typedCatalog(image,metadata) {
     const m=/^([a-zA-Z_]\w*)(?:\[([0-9]+)\]|(?:\.\w+)+)$/.exec(name);
     if(!m || (m[2] && String(Number(m[2]))!==m[2]))return;
     const root=defs.get(m[1]);
-    if(!root)return;
+    if(!root || isRttSymbol(root.name))return;
     // Use the same member/array resolver as Insight. Passing just the one
     // matched definition prevents unrelated compilation units from winning.
     const path=watchPath({dwarfVariables:[root],dwarfTypes:types},name);
@@ -90,7 +90,8 @@ function typedCatalog(image,metadata) {
     }
   }
   for(const [name,symbol] of symbols){
-    if(!symbol)continue;
+    // Sampling policy must not hide DWARF types from the native debugger.
+    if(!symbol || isRttSymbol(name))continue;
     const {address,size}=symbol,def=defs.get(name);
     const type=def?scalarType(def.scalarKind,size):scalarType("uint",size);
     if(type)remember({name,address,size,type,typeName:def?.typeName??"uint"+size*8+"_t",typed:!!def},true);
@@ -172,9 +173,17 @@ function ratePlan(target,regions) {
   const activeTransport={kind:connection?.transport==="swd"?Link.ArmSwd:connection?.transport==="cjtag"?Link.RiscvCjtag:Link.RiscvJtag,
     clockHz:clock*1e6,rv:{dmi:target.dmi}};
   const rates=scopeRatesFor({firmware,activeTransport},regions.map(r=>({addr:r.address,bytes:r.length})));
-  return {rates:rates.periods.map(p=>1e6/p),
-    perFrame:Object.fromEntries(rates.periods.map(p=>[1e6/p,scopeFrameSamples(rates,p)])),
-    recommended:rates.recommendedUs?1e6/rates.recommendedUs:undefined};
+  // APv2 STRICT_DUMP uses one banked window, with an integral timer tick per word.
+  let periods=rates.periods;
+  if(connection?.apv2){
+    const region=regions[0],words=region.length/4;
+    const tick=clock===20?6:clock===30?5:0;
+    periods=connection.transport==="swd" && tick && regions.length===1 && (region.address&15)+region.length<=16
+      ?periods.filter(us=>us%words===0 && us/words>=tick):[];
+  }
+  return {rates:periods.map(p=>1e6/p),
+    perFrame:Object.fromEntries(periods.map(p=>[1e6/p,scopeFrameSamples(rates,p)])),
+    recommended:rates.recommendedUs && (!connection?.apv2 || periods.includes(rates.recommendedUs))?1e6/rates.recommendedUs:undefined};
 }
 function channelPlan(target) {
   if(!target.sampleVariables?.length)return {rates:[]};

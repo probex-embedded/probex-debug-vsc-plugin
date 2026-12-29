@@ -54,3 +54,7 @@
 #cpu-registers #regRows:not(.compact) .pxi-grid{grid-template-columns:minmax(85px,1fr) minmax(90px,1fr);padding-right:7px}
 #cpu-registers #regRows:not(.compact) [data-register] b{text-align:right}
 #cpu-registers #regRows:not(.compact) .pxi-sticky .pxi-grid{display:flex;justify-content:space-between}
+
+#cpu-registers .reg-pin{cursor:pointer;color:var(--vscode-descriptionForeground);font:13px/1 var(--vscode-font-family);padding-right:3px}
+#cpu-registers .reg-pin:hover{color:var(--vscode-focusBorder)}
+#cpu-registers summary.reg-section{cursor:pointer}

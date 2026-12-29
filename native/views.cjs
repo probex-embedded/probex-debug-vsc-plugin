@@ -58,7 +58,7 @@ function mount(root, view, kind, receive, title) {
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src ${web.cspSource} 'unsafe-inline'; font-src ${web.cspSource}; img-src ${web.cspSource} data:">
     ${css.map(p=>`<link rel="stylesheet" href="${src(p)}">`).join("")}
     ${["prototype/messages.en.js","prototype/i18n.js",...js].map(p=>`<script defer nonce="${nonce}" src="${src(p)}"></script>`).join("")}
-    </head><body class="webview native-${kind}">${body}</body></html>`;
+    </head><body data-logo="${src("native/probex-icon.png")}" class="webview native-${kind}">${body}</body></html>`;
 }
 
 class Views {
@@ -125,15 +125,16 @@ class Views {
   }
 
   async showSession(tab) {
-    // VS Code starts contributed Debug views collapsed. Expand it once in
-    // a new workspace, then respect the user's own sidebar layout.
-    if(tab && !this.workspaceState.get("probex.peripheralsShown") &&
-        vscode.workspace.getConfiguration("debug").get("openDebug")!=="neverOpen"){
-      await this.showTools("peripherals");
-      await this.workspaceState.update("probex.peripheralsShown",true);
+    // A new debug session can recreate a previously collapsed workbench view.
+    if(tab && vscode.workspace.getConfiguration("debug").get("openDebug")!=="neverOpen"){
+      if(!this.peripherals?.visible)await vscode.commands.executeCommand("workbench.view.debug");
+      if(!this.peripherals?.visible)await this.showTools("peripherals");
     }
-    if(tab)await this.showTools(tab);
-    await this.showAI();
+    const sidebar=async()=>{
+      if(tab)await this.showTools("registers");
+      await this.showAI();
+    };
+    await Promise.all([tab && this.showTools(tab),sidebar()]);
   }
 
   flush(kind) {
@@ -146,8 +147,8 @@ class Views {
   broadcast(message,cpu) {
     if(message.type==="end"){
       this.pending={};
-      this.send("registers",message);
-      this.send("peripherals",message);
+      if(!cpu)this.send("registers",message);
+      // The peripheral view switches to local SVD browsing on detach.
     }
     if(cpu)this.send("registers",cpu);
     this.send("tools",cpu?{...message,cpu}:message);
@@ -161,29 +162,32 @@ class Views {
   }
 
   showTimeline(uri,live,stop){
-    const title=()=>uri?"SystemView · "+require("node:path").basename(uri.fsPath):pxText("RTOS 时间线");
+    const stream=!!live && !uri;
+    const caption=uri?"SystemView · "+require("node:path").basename(uri.fsPath):"SystemView · RTT";
+    const title=()=>uri?caption:pxText("RTOS 时间线")+(stream?" · SystemView":"");
     const panel=vscode.window.createWebviewPanel("probex.timeline",title(),vscode.ViewColumn.Active,{retainContextWhenHidden:true});
-    panel.iconPath=vscode.Uri.joinPath(this.root,"native","probex.svg");
+    panel.iconPath=vscode.Uri.joinPath(this.root,"native","probex-icon.png");
     try{
       const focus=()=>{this.timelines.delete(panel);this.timelines.add(panel)};
       focus();
       panel.onDidChangeViewState(()=>{if(panel.active)focus()});
       panel.onDidDispose(()=>this.timelines.delete(panel));
-      if(uri)this.timelineStart?.dispose();
+      if(uri || live)this.timelineStart?.dispose();
       else{
         this.timelineStart=panel;
         panel.onDidDispose(()=>{if(this.timelineStart===panel)this.timelineStart=undefined});
       }
-      const timeline=uri?require("./timeline.cjs").timeline(panel,live,{
+      const timeline=uri || live?require("./timeline.cjs").timeline(panel,live,{
+        stream,
         stop,
         exportCsv:async index=>{
           const target=await vscode.window.showSaveDialog({filters:{CSV:["csv"]},
-            defaultUri:uri.with({path:uri.path.replace(/\.svdat$/i,".csv")})});
+            defaultUri:uri?.with({path:uri.path.replace(/\.svdat$/i,".csv")})});
           if(!target || !/\.csv$/i.test(target.fsPath))return;
           if(await index.exportCsv(target.fsPath))vscode.window.setStatusBarMessage("ProbeX · "+target.fsPath,5000);
         },
         share:interval=>{
-          const text="SystemView · "+require("node:path").basename(uri.fsPath);
+          const text=caption;
           if(live?.current())return this.showAI(text,undefined,undefined,undefined,undefined,interval);
           return vscode.env.clipboard.writeText(text+" · A–B (µs)\n"+JSON.stringify(interval));
         },
@@ -200,8 +204,9 @@ class Views {
         }
       }):undefined;
       mount(this.root,panel,"timeline",msg=>{
-        if(!uri && msg.type==="ready")return panel.webview.postMessage({type:"start"});
+        if(!uri && !live && msg.type==="ready")return panel.webview.postMessage({type:"start"});
         if(msg.type==="openTimeline")return vscode.commands.executeCommand("probex.openTimeline");
+        if(msg.type==="liveTimeline")return vscode.commands.executeCommand("probex.record","live");
         if(msg.type==="recordTimeline")return vscode.commands.executeCommand("probex.record","svdat");
       },title);
       return timeline;
@@ -220,7 +225,7 @@ class Views {
     // Isolated editor with no connection to the active debug adapter.
     const panel=vscode.window.createWebviewPanel("probex.registerHistory",
       pxText("调试快照 · {0}",data.target.image.name),vscode.ViewColumn.Active,{retainContextWhenHidden:true});
-    panel.iconPath=vscode.Uri.joinPath(this.root,"native","probex.svg");
+    panel.iconPath=vscode.Uri.joinPath(this.root,"native","probex-icon.png");
     mount(this.root,panel,"tools",msg=>{
       if(msg.type==="ready")return panel.webview.postMessage(data);
       if(msg.type==="openJson")return vscode.window.showTextDocument(uri);
@@ -234,12 +239,12 @@ class Views {
 
   showAsm() {
     if (this.asm) {
-      this.asm.reveal(this.asm.viewColumn, true);
+      if(!this.asm.visible)this.asm.reveal(this.asm.viewColumn, true);
       return;
     }
     const panel = vscode.window.createWebviewPanel("probex.insight", pxText("Insight · 反汇编"),
       {viewColumn:vscode.ViewColumn.Beside, preserveFocus:true}, { retainContextWhenHidden:true });
-    panel.iconPath = vscode.Uri.joinPath(this.root,"native","probex.svg");
+    panel.iconPath = vscode.Uri.joinPath(this.root,"native","probex-icon.png");
     this.asm = panel;
     this.asmReady = false;
     panel.onDidDispose(()=>{ this.asm = null; this.asmReady = false; });

@@ -19,8 +19,15 @@ function terminals(list) {
   return valid.filter(ch=>valid.filter(c=>(c.index??0)===(ch.index??0)).length===1)
     .map(({index=0,name,capacity})=>({index,name,capacity}));
 }
-function choose(channels,index){
-  return index==null?channels[0]:channels.find(c=>c.index===index);
+function choose(channels,index,saved){
+  if(index!=null)return channels.find(c=>c.index===index);
+  if(saved){
+    const matching=channels.filter(c=>c.name===saved.name);
+    const exact=matching.find(c=>c.index===saved.index);
+    if(exact)return exact;
+    if(saved.name && matching.length===1)return matching[0];
+  }
+  return channels[0];
 }
 
 // Passive preview mirrors Insight's RV32 descriptor and alias handling.
@@ -85,7 +92,7 @@ async function peek(live,index){
   if(!await live.connect())return false;
   const read=reader(live);
   const {list,binary}=await upChannels(live,read,cb);
-  const ch=choose(list,index);
+  const ch=choose(list,index,live.target.rttPreferences?.up);
   if(!ch){
     // The application reconfigured RTT. Publish the new list but do not
     // read a different channel on behalf of a previous selection.
