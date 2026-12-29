@@ -114,12 +114,10 @@ jobs:
           path: dist/*.vsix
           if-no-files-found: error
           compression-level: 0
-  publish:
+  check_release:
     needs: package
     if: github.event_name == 'workflow_dispatch' && (inputs.github_release || inputs.publish_marketplace || inputs.publish_openvsx)
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -133,18 +131,50 @@ jobs:
         run: |
           test "$GITHUB_REF" = "refs/tags/v$(node -p 'require("./package.json").version')"
           python -B scripts/release-files.py gallery dist
-          (cd dist && sha256sum *.vsix > SHA256SUMS)
-      - if: inputs.publish_marketplace
+
+  publish_marketplace:
+    needs: check_release
+    if: inputs.publish_marketplace
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: probex-*
+          merge-multiple: true
+          path: dist
+      - name: Publish VSIXs with Marketplace Trusted Publishing
         env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
           PREVIEW: ${{ inputs.pre_release }}
         run: |
-          : "${VSCE_PAT:?Missing VSCE_PAT}"
           args=()
           if [[ "$PREVIEW" == true ]]; then args+=(--pre-release); fi
-          for file in dist/*.vsix; do
-            npx --yes @vscode/vsce@3.6.0 publish "${args[@]}" --packagePath "$file"
-          done
+          npx --yes @vscode/vsce@4.1.1 publish --oidc "${args[@]}" --packagePath dist/*.vsix
+
+  publish_other:
+    needs: [check_release, publish_marketplace]
+    if: >-
+      !cancelled() && needs.check_release.result == 'success' &&
+      (!inputs.publish_marketplace || needs.publish_marketplace.result == 'success') &&
+      (inputs.publish_openvsx || inputs.github_release)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: probex-*
+          merge-multiple: true
+          path: dist
+      - run: cd dist && sha256sum *.vsix > SHA256SUMS
       - if: inputs.publish_openvsx
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}

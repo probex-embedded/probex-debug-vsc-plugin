@@ -4,7 +4,7 @@
   "publisher": "probex-embedded",
   "author": "ProbeX Contributors",
   "license": "BSD-3-Clause",
-  "repository": {"type":"git","url":"https://github.com/helloeagleyang/probex-debug-vsc-plugin.git"},
+  "repository": {"type":"git","url":"https://github.com/probex-embedded/probex-debug-vsc-plugin.git"},
   "keywords": ["ProbeX", "embedded", "Cortex-M", "RISC-V", "RTT", "SystemView", "RTOS", "SWD", "JTAG"],
   "description": "%extension.description%",
   "icon": "native/probex-icon.png",
