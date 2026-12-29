@@ -76,6 +76,8 @@ function prepareDownload(t){
   const loads=t.image.loadSegments??segments(t.image.debugBytes,t.board,t.coreId);
   const payload=splitPayload(t.plan,loads);
   const download={loads,payload,...layout(t.plan,loads,t.image.monitor.sections)};
+  const recovery=t.flashRecovery?.ranges()??[];
+  if(recovery.length)download.flash=eraseWindows({...t.plan,ranges:[...t.plan.ranges,...recovery]});
   if(t.secondaryCores?.length){
     const headers=[...t.image.monitor.programHeaders];
     for(const peer of t.secondaryCores){
@@ -101,6 +103,31 @@ function flashTarget(b,{bank,start}){
   const {plan}=b.target;
   return {...(plan.dfp && {dfp:plan.dfp}),device:plan.chip,vendor:plan.dfp?undefined:plan.vendor,
     core:plan.core,processor:plan.processor,ap:b.ap,flash_base:bank.start,address:start};
+}
+// A zero-length query resolves the same FLM as download, without target I/O.
+// The controller uses complete erase units, even for a short debugger read.
+async function inspectFlash(b,address,length){
+  const plan=b.target.plan,end=address+length;
+  const banks=plan.flashBanks?.filter(r=>r.start<end && r.end>address && r.loader);
+  if(!banks?.length)return;
+  const bank=banks[0];
+  if(banks.length!==1 || address<bank.start || end>bank.end)
+    throw pxText.error("目标内存读取不完整 {0}",hex(address));
+  b.flashAccess??=new Map();
+  if(!b.flashAccess.has(bank)){
+    const result=await b.client.call("flash",{action:"read",...flashTarget(b,{bank,start:address}),length:0});
+    b.flashAccess.set(bank,result.mapped===true);
+  }
+  if(b.flashAccess.get(bank))return;
+  if(b.lastObservation?.state!=="halted"){
+    const error=pxText.error("请先暂停 {0}",b.target.access);
+    error.code="flash_requires_halt";
+    throw error;
+  }
+  const [window]=eraseWindows({...plan,ranges:[{type:"flash",start:address,end}]});
+  const result=await b.client.call("flash",{action:"read",...flashTarget(b,window),length:window.end-window.start});
+  if(result.bytes?.length!==window.end-window.start)throw pxText.error("目标内存读取不完整 {0}",hex(address));
+  return Buffer.from(result.bytes.slice(address-window.start,end-window.start));
 }
 async function program(b,window,data){
   const {start}=window;
@@ -157,9 +184,12 @@ async function transfer(b){
     await b.completeAttach();
     status=await b.control("status");
   }
+  await b.recoverControl?.(true);
+  await b.saveControl?.();
   if(status.state==="running")await b.control("halt");
   else if(status.state!=="halted")throw pxText.error("无法读取停机地址");
   if(t.connection.dfpLaunch)await b.client.call("session_manage",{action:"dfp_after_halt"});
+  await b.recoverPoints?.();
   if(t.initScript)await require("./init-script.cjs").run(b);
   const runs=[];
   b.resetOnExit=true;
@@ -167,6 +197,8 @@ async function transfer(b){
   for(const window of [...flash].reverse()){
     const length=window.end-window.start;
     const result=await b.client.call("flash",{action:"read",...flashTarget(b,window),length});
+    b.flashAccess??=new Map();
+    b.flashAccess.set(window.bank,result.mapped===true);
     const bytes=result.mapped===true?await b.read(window.start,length):Buffer.from(result.bytes);
     const data=overlay(window.start,bytes,payload.flash);
     t.flashRecovery?.merge(window.start,bytes,data,payload.flash);
@@ -208,4 +240,4 @@ async function restore(b){
   if(b.resetOnExit)await b.resetAndHalt();
   if(b.originalState==="running" && (b.pausedByUs || b.lastObservation?.state==="halted"))await b.control("resume");
 }
-module.exports={eraseWindows,flashRuns,vectorTable,layout,prepareDownload,staging,transfer,restore};
+module.exports={inspectFlash,eraseWindows,flashRuns,vectorTable,layout,prepareDownload,staging,transfer,restore};

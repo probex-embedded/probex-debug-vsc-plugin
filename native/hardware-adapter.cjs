@@ -1220,7 +1220,12 @@ class HardwareAdapter {
       case "pause":await this.halt();return reply();
       case "readMemory":
         if(!this.ready)throw Error(pxText("当前会话未连接"));
-        return reply(await this.readMemory(a));
+        try{return reply(await this.readMemory(a))}
+        catch(e){
+          if(e.code==="flash_requires_halt")
+            return reply({address:hex(Number(a.memoryReference)+(a.offset??0)),unreadableBytes:a.count});
+          throw e;
+        }
       case "disassemble":return reply(disassemble(t,a));
     }
     if(!this.ready || s.phase!=="paused") throw Error(t.access+pxText(" 未暂停"));

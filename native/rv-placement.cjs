@@ -50,6 +50,7 @@ async function ordered(board,addresses){
 }
 
 async function edit(board,add_addrs,remove_addrs,forget=false){
+  if(add_addrs.length)await board.borrowEbreak?.();
   const r=await board.client.call("breakpoints",{action:"edit_flash_bp",add_addrs,remove_addrs,...(forget && {kind:"auto"})});
   if(r.added!==add_addrs.length || r.removed!==remove_addrs.length)
     throw pxText.error("Flash 断点操作未完成 · {0}",hex(add_addrs[0]??remove_addrs[0]));

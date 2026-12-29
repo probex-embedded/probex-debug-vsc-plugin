@@ -5,7 +5,7 @@
 **Debug embedded C and C++ firmware natively in VS Code with ProbeX.**  
 Follow a breakpoint from source to disassembly, inspect CPU registers, SVD peripherals, memory, and RTOS state, and capture live oscilloscope waveforms, SEGGER RTT, SWO, and SystemView timelines. The ProbeX runtime and Insight ELF/DWARF engine ship with the extension—no external GDB server required.
 
-**0.1.0 Public Preview** · **VS Code 1.85+** · **English & 简体中文** · **Linux / Windows / macOS**
+**0.1.0** · **VS Code 1.85+** · **English & 简体中文** · **Linux x64 / Windows x64**
 
 > [User Guide](docs/USER_GUIDE.md) · [Marketplace Overview](MARKETPLACE.md) · [Changelog](CHANGELOG.md) · [Target Support & Portability](docs/portability/README.md) · [ACP Integration](docs/acp.md)
 
@@ -42,7 +42,6 @@ Follow a breakpoint from source to disassembly, inspect CPU registers, SVD perip
    Install the VSIX matching your host platform via **Extensions → `...` → Install from VSIX…**.
    - **Windows**: Requires WinUSB driver for the probe.
    - **Linux**: Requires USB access permissions (e.g. `udev` rules) for the probe.
-   - **macOS**: Uses native IOKit via `nusb` (no `libusb` required).
 2. **Connect & Open Project**  
    Connect your ProbeX probe to a powered target board, open your firmware project in VS Code, and trust the workspace.
 3. **Start Debugging**  

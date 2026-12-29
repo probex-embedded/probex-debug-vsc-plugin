@@ -1,0 +1,264 @@
+--- a/crates/probex-mcp/src/tools/core_mem/breakpoints.rs
++++ b/crates/probex-mcp/src/tools/core_mem/breakpoints.rs
+@@ -41,6 +41,36 @@
+     let sid = session_id_arg(ctx, args)?;
+     let session_id = SessionId(sid);
+     let action = parse::opt_str(args, "action").unwrap_or("list_bp");
++    let rv = matches!(ctx.session_mut(sid)?.arch, TargetArch::Riscv) && !ctx.client.is_daemon();
++    if rv && action == "rv_restore" {
++        let receipts = args
++            .get("receipts")
++            .cloned()
++            .ok_or_else(|| ToolError::invalid_params("Missing receipts"))?;
++        ctx.client
++            .trigger_receipts(session_id, Some(receipts))
++            .map_err(ToolError::from_client)?;
++        return Ok(json!({"restored":true}));
++    }
++    let mut result = point_operation(ctx, args)?;
++    if rv
++        && matches!(
++            action,
++            "set_bp" | "clear_bp" | "set_wp" | "clear_wp" | "enable_bp" | "disable_bp"
++        )
++    {
++        result["trigger_receipts"] = ctx
++            .client
++            .trigger_receipts(session_id, None)
++            .map_err(ToolError::from_client)?;
++    }
++    Ok(result)
++}
++
++fn point_operation(ctx:&mut McpContext,args:&Value)->Result<Value,ToolError>{
++    let sid=session_id_arg(ctx,args)?;
++    let session_id=SessionId(sid);
++    let action=parse::opt_str(args,"action").unwrap_or("list_bp");
+     let meta = ctx.session_mut(sid)?;
+     let (arch, clock_hz, default_ap) = (meta.arch, meta.clock_hz, meta.arm_ap);
+     #[cfg(feature = "cortex-m-bundled")]
+--- a/crates/probex-mcp/src/tools/core_mem/schemas.rs
++++ b/crates/probex-mcp/src/tools/core_mem/schemas.rs
+@@ -225,12 +225,13 @@
+                     "session_id": { "type": "integer" },
+                     "action": {
+                         "type": "string",
+-                        "enum": ["list_bp", "set_bp", "clear_bp", "release_owned", "enable_bp", "disable_bp", "rv_hit", "rv_order", "edit_flash_bp", "flash_recovery", "execution_isolation", "set_wp", "clear_wp", "list_wp", "wp_caps"],
++                        "enum": ["list_bp", "set_bp", "clear_bp", "release_owned", "rv_restore", "enable_bp", "disable_bp", "rv_hit", "rv_order", "edit_flash_bp", "flash_recovery", "execution_isolation", "set_wp", "clear_wp", "list_wp", "wp_caps"],
+                         "default": "list_bp"
+                     },
+                     "address": { "type": ["integer", "string"] },
+                     "symbol": { "type": "string" },
+                     "source": { "type": "string" },
++                    "receipts":{"type":"array"},
+                     "device":{"type":"string","description":"Catalog name for Cortex-M Flash software breakpoints"},
+                     "kind": { "type": "string", "enum": ["hardware", "software", "auto"], "default": "hardware", "description": "Cortex-M auto with a device permits policy-approved Flash patches, with same-sector migration for hot points. Clear managed auto points by address with kind auto and device. Without a device it uses hardware. RISC-V auto tries hardware first and patches declared XPI NOR only on exhaustion." },
+                     "ap": { "type": "integer" },
+--- a/crates/probex-runtime/src/engine/handlers.rs
++++ b/crates/probex-runtime/src/engine/handlers.rs
+@@ -554,18 +554,6 @@
+                 failures.join("; ")
+             ))));
+         }
+-        // Native point transactions preserve preexisting target-owned slots.
+-        // Only the legacy path has a blanket sweep when closing a session.
+-        if self.core_session.trigger_write_attempted()
+-            && self.core_session.interface_info().is_some_and(|info| {
+-                info.capability_mask() & probex_core::CAP_RV32_NATIVE_DEBUG == 0
+-            })
+-        {
+-            let swept = self.core_session.release_hardware_points_on(&self.harts);
+-            if swept == 0 {
+-                tracing::debug!("no trigger slots needed releasing");
+-            }
+-        }
+         // Keep the link available for point restoration and any cleanup retry.
+         // After success, return the pins just as the ARM and raw modes do.
+         self.release_on_detach()
+--- a/crates/probex-runtime/src/engine/mod.rs
++++ b/crates/probex-runtime/src/engine/mod.rs
+@@ -151,6 +151,10 @@
+     ObserveStop {
+         deadline: Instant,
+         respond_to: mpsc::SyncSender<Result<probex_proto::StopSnapshot, SessionError>>,
++    },
++    TriggerReceipts {
++        restore:Option<serde_json::Value>,
++        respond_to:mpsc::SyncSender<Result<serde_json::Value,SessionError>>,
+     },
+     StopTriggerCandidates {
+         stop_id: u64,
+@@ -1391,6 +1395,10 @@
+                     let result = self.observe_stop_now(deadline);
+                     let _ = respond_to.send(result);
+                 }
++                EngineCommand::TriggerReceipts { restore,respond_to }=>{
++                    let result=self.core_session.trigger_receipts(self.hart,restore).map_err(SessionError::from);
++                    let _=respond_to.send(result);
++                }
+                 EngineCommand::StopTriggerCandidates {
+                     stop_id,
+                     mask,
+--- a/crates/probex-runtime/src/runtime_ext.rs
++++ b/crates/probex-runtime/src/runtime_ext.rs
+@@ -1098,6 +1098,19 @@
+         }))
+     }
+ 
++    pub fn trigger_receipts(
++        &self,
++        session: SessionId,
++        restore: Option<serde_json::Value>,
++    ) -> Result<serde_json::Value, ClientError> {
++        self.call_session(session, "trigger_receipts", |respond_to| {
++            EngineCommand::TriggerReceipts {
++                restore,
++                respond_to,
++            }
++        })
++    }
++
+     /// Query a bounded set of raw candidates tied to the caller's stop ID.
+     pub fn stop_trigger_candidates(
+         &self,
+--- a/third_party/probex-backend/crates/probex-core/src/session/rv32_native.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/rv32_native.rs
+@@ -806,20 +806,134 @@
+         let Some(chain) = self.native_debug.owned.get(&(hart, index)).cloned() else {
+             return Ok(None);
+         };
+-        let mut body = vec![index as u8, chain.count];
+-        body.extend_from_slice(&chain.point);
++        self.remove_receipt(hart,index,chain.address,chain.count,&chain.point,false)
++    }
++
++    fn remove_receipt(
++        &mut self,
++        hart: u32,
++        index: u16,
++        address: u32,
++        count: u8,
++        point: &[u8],
++        recovering: bool,
++    ) -> Result<Option<u16>, ProberError> {
++        let mut body = vec![index as u8, count];
++        body.extend_from_slice(point);
+         let reply = self.native_rv32(REMOVE, hart, &body)?;
+         if reply.cleanup != FirmwareStatus::Ok {
+-            self.allow_native_point_repair(chain.address);
++            self.allow_native_point_repair(address);
+         }
+         if reply.primary == FirmwareStatus::ResourceConflict && reply.cleanup == FirmwareStatus::Ok
+         {
++            if recovering {
++                return Ok(None);
++            }
+             return Err(ProberError::Protocol(format!(
+                 "trigger ownership differs on hart {hart} at slot {index}; no slots were overwritten"
+             )));
+         }
+         reply.check(hart)?;
+-        Ok(Some(index + u16::from(chain.count)))
++        Ok(Some(index + u16::from(count)))
++    }
++
++    // Export only slots the allocator actually granted. Native firmware already
++    // returned the before/after values for every member of the comparison chain.
++    pub fn trigger_receipts(
++        &mut self,
++        hart: u32,
++        restore: Option<serde_json::Value>,
++    ) -> Result<serde_json::Value, ProberError> {
++        #[derive(serde::Serialize, serde::Deserialize)]
++        struct Chain {
++            address: u32,
++            start: u16,
++            count: u8,
++            point: Vec<u8>,
++            legacy: Vec<(u16, u64, u64, u64)>,
++        }
++        let invalid = |e: serde_json::Error| ProberError::Protocol(e.to_string());
++        if let Some(data) = restore {
++            let chains: Vec<Chain> = serde_json::from_value(data).map_err(invalid)?;
++            if !self.hart_state(hart)?.halted || !self.breakpoints.is_empty() {
++                return Err(ProberError::Protocol(
++                    "Trigger recovery requires an idle halted hart".into(),
++                ));
++            }
++            self.use_hart(hart)?;
++            for c in chains {
++                if c.count > 0 {
++                    if c.point.len() != usize::from(c.count) * POINT_BYTES
++                        || u32::from(c.start) + u32::from(c.count) > 256
++                    {
++                        return Err(ProberError::Protocol("Invalid trigger receipt".into()));
++                    }
++                    self.remove_receipt(hart, c.start, c.address, c.count, &c.point, true)?;
++                } else {
++                    let mut same = true;
++                    for &(index, control, address, data3) in &c.legacy {
++                        let current = self.get_trigger(index)?;
++                        let hit = match control >> 28 {
++                            2 => 1 << 20,
++                            6 => (1 << 22) | (1 << 25),
++                            _ => 0,
++                        };
++                        same &= (current.control ^ control) & !hit == 0
++                            && current.address == address
++                            && current.data3 == data3;
++                    }
++                    if same {
++                        for (index, ..) in c.legacy {
++                            self.clear_trigger(index)?;
++                        }
++                    }
++                }
++            }
++            return Ok(serde_json::json!([]));
++        }
++        let mut chains = Vec::new();
++        for (&(owner, start), c) in &self.native_debug.owned {
++            if owner == hart {
++                chains.push(Chain {
++                    address: c.address,
++                    start,
++                    count: c.count,
++                    point: c.point.clone(),
++                    legacy: vec![],
++                });
++            }
++        }
++        let slots: Vec<_> = self
++            .breakpoints
++            .iter()
++            .map(|(&address, s)| (address, s.triggers.clone()))
++            .collect();
++        for (address, indices) in slots {
++            let mut legacy = Vec::new();
++            for (owner, index) in indices {
++                if owner != hart
++                    || chains
++                        .iter()
++                        .any(|c| index >= c.start && index < c.start + u16::from(c.count))
++                {
++                    continue;
++                }
++                self.use_hart(hart)?;
++                let t = self.get_trigger(index)?;
++                legacy.push((index, t.control, t.address, t.data3));
++            }
++            if !legacy.is_empty() {
++                chains.push(Chain {
++                    address,
++                    start: 0,
++                    count: 0,
++                    point: vec![],
++                    legacy,
++                });
++            }
++        }
++        chains.sort_by_key(|c| (c.address, c.start));
++        serde_json::to_value(chains).map_err(invalid)
+     }
+ 
+     pub(super) fn retire_native_points(&mut self, armed: &[(u32, u16)]) {

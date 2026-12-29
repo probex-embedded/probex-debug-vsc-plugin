@@ -1,5 +1,36 @@
 # ProbeX Debug 0.1.0 · 使用指南 / User guide
 
+## 安装 / Installation
+
+使用桌面版 VS Code 1.85 或更新版本。按运行扩展的主机选择安装包，与目标芯片的架构无关。
+
+| Host | VSIX | USB |
+| --- | --- | --- |
+| Windows x64 | `probex-debug-0.1.0-win32-x64.vsix` | WinUSB |
+| Linux x64 | `probex-debug-0.1.0-linux-x64.vsix` | 当前用户需有探针访问权限 / USB device permissions |
+
+1. 先结束已有调试会话。按 Ctrl+Shift+X，在扩展视图的「…」菜单选择「从 VSIX 安装…」，打开对应文件。按 VS Code 提示重新加载窗口。
+2. 如果已经装过同版本体验包，在安装包目录运行下方对应命令覆盖安装。若未配置 code 命令，可使用上面的菜单。
+3. 在扩展视图搜索 `@id:probex-embedded.probex-debug`，确认已启用且版本为 0.1.0。打开工程，按 F1 搜索 ProbeX。只想浏览源码时可以离线打开 ELF，无需连接开发板。
+
+Use VS Code desktop 1.85 or newer. End active debug sessions, then open **Extensions → … → Install from VSIX…**. Select the file for your host and reload if prompted. To replace a build with the same version, run the matching command from the download folder.
+
+**Windows x64**
+
+```powershell
+code --install-extension .\probex-debug-0.1.0-win32-x64.vsix --force
+```
+
+**Linux x64**
+
+```sh
+code --install-extension ./probex-debug-0.1.0-linux-x64.vsix --force
+```
+
+安装包已包含 ProbeX 调试运行时、SWO 接收程序和 Insight ELF/DWARF 引擎。无需另装 GDB Server、ProbeX Insight 或 Node.js。编译工程仍需工程自己的工具链。
+
+The debug runtime, SWO receiver and Insight symbol engine are bundled. Open your project and run **ProbeX: Configure Probe, Device and ELF**. Attach leaves a running target undisturbed on connection. Launch can overwrite target memory and Flash. Build your firmware separately with its project toolchain.
+
 ## 从体验版升级 / Upgrading
 
 扩展 ID 为 `probex-embedded.probex-debug`。首次安装前停用旧的 probex-preview 或 probex-debug-preview，避免两个调试器同时注册。保留项目里的 .vscode/launch.json、type 为 probex 的真机配置和 probex.* 设置。旧扩展的私有工作区记录不会自动迁移。若使用记住的连接，请重新选择一次探针和 ELF。旧模拟工程的 profile 不适用于正式包。

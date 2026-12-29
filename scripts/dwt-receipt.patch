@@ -1,0 +1,71 @@
+--- a/crates/probex-mcp/src/tools/arm_native.rs
++++ b/crates/probex-mcp/src/tools/arm_native.rs
+@@ -325,6 +325,9 @@
+     }
+     if result.action == 5 {
+         value["wait_event"] = json!(result.wait_event());
++    }
++    if let Some(words) = result.dwt_receipt {
++        value["dwt_receipt"] = json!(words);
+     }
+     if matches!(result.action, 7 | 8) {
+         value["observed_dwt_matches"] = json!(result.observed_dwt_matches());
+--- a/crates/probex-runtime/src/debug.rs
++++ b/crates/probex-runtime/src/debug.rs
+@@ -1083,6 +1083,7 @@
+             command_accepted: true,
+             cpuid: None,
+             detail: 0,
++            dwt_receipt: None,
+             core: Some(ArmCoreStatus {
+                 dhcsr: 0x30003,
+                 dfsr: 2,
+--- a/third_party/probex-backend/crates/probex-core/src/session/arm_native.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/arm_native.rs
+@@ -160,6 +160,9 @@
+     /// Inventory encodes the FPB count, FPB revision and DWT count in successive
+     /// bytes. Point operations return the effective kind and slot.
+     pub detail: u32,
++    /// Before/after COMP, MASK (or linked limit), FUNCTION, then ownership flags.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub dwt_receipt: Option<[u32; 7]>,
+ }
+ 
+ impl ArmNativeReceipt {
+@@ -210,7 +213,8 @@
+     token: u32,
+ ) -> Result<ArmNativeReceipt, ProberError> {
+     check_arm_basic(NATIVE, response, 34, "Cortex-M native operation rejected")?;
+-    if response.len() != 34 || response[0] != NATIVE {
++    let extended = response.len() == 62 && response[2] == 7 && matches!(response[30], 2..=4);
++    if (!extended && response.len() != 34) || response[0] != NATIVE {
+         return Err(ProberError::Protocol(
+             "invalid Cortex-M native receipt".into(),
+         ));
+@@ -246,6 +250,7 @@
+         stop_id: core.map(|_| word(14)).filter(|&id| id != 0),
+         pc: (flags & 8 != 0).then(|| word(26)),
+         detail: word(30),
++        dwt_receipt: extended.then(|| std::array::from_fn(|i| word(34 + 4 * i))),
+     })
+ }
+ 
+@@ -607,7 +612,8 @@
+             header(action, ap, wait_ms, clock_hz, token, argument)
+         };
+         if let ArmNativeOp::Install { kind, size, .. } = op {
+-            payload.extend_from_slice(&[kind as u8, 0]);
++            let extended = kind != ArmPointKind::Execute && caps.actions & (1 << 17) != 0;
++            payload.extend_from_slice(&[kind as u8, u8::from(extended)]);
+             payload.extend_from_slice(&size.to_le_bytes());
+         }
+         if let ArmNativeOp::InstallGroup { addresses, count } = op {
+@@ -631,7 +637,7 @@
+         let mut result = exchange(&payload).and_then(decode);
+         // A lost group receipt may leave several comparators owned. Only
+         // query the original token, before another mutation can evict it.
+-        if action == GROUP
++        if (action == GROUP || (action == 7 && caps.actions & (1 << 17) != 0))
+             && caps.actions & (1 << 9) != 0
+             && matches!(&result,Err(e) if !matches!(e,ProberError::FirmwareError{..}))
+         {

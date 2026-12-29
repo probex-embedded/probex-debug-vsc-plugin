@@ -123,6 +123,8 @@ class ProbeClient {
       const key=[name,args.action].filter(Boolean).join(".");
       this.requests[key]=(this.requests[key]??0)+1;
     }
+    if(name==="breakpoints" && ["set_bp","set_wp"].includes(args.action) && this.beforePoint)
+      await this.beforePoint();
     const result=await this.rpc("tools/call",{name:"probex_"+name,arguments:args});
     if(result?.isError || !result?.structuredContent) {
       const error=result?.structuredContent?.error;
@@ -150,7 +152,10 @@ class ProbeClient {
       }
       throw failure;
     }
-    return result.structuredContent;
+    const body=result.structuredContent;
+    if(name==="breakpoints" && body.trigger_receipts && this.saveTriggers)
+      await this.saveTriggers(body.trigger_receipts);
+    return body;
   }
   close(err=Error(pxText("ProbeX 运行时会话已关闭"))) {
     if(this.closed)return;
@@ -205,7 +210,7 @@ function alignedRanges(plan,unit) {
 function flashBanks(t) {
   const banks=new Map();
   if(t.request!=="launch")return banks;
-  for(const range of t.plan.ranges??[]){
+  for(const range of [...(t.plan.ranges??[]),...(t.flashRecovery?.ranges()??[])]){
     if(range.type!=="flash")continue;
     const bank=regionAt(t.plan.memoryMap,range.start);
     if(bank?.type!=="flash" || range.end>bank.end)
@@ -319,6 +324,7 @@ class TargetBoard {
     const t=this.target,arm=t.plan?.machine===40;
     const managed=arm?this.autoPoints:this.flashPoints;
     if(enable?!this.canFlashPoint(address,persistent):!managed.has(address))return false;
+    if(!arm && enable && !deferred)await this.borrowEbreak?.();
     const result=await this.client.call("breakpoints",{action:enable?"set_bp":"clear_bp",kind:"auto",
       address:hex(address),...(deferred && {defer_flash:true}),...(arm?{device:t.plan.chip,ap:this.ap}:enable?rvPlacement.placement(this,address):{})});
     if(deferred && result.deferred===address){
@@ -370,6 +376,80 @@ class Board extends TargetBoard {
     super(target,client);
     const {mode="riscv",transport="jtag",hart=target.plan?.hart??0}=target.connection??{};
     this.connection={mode,transport,hart};
+    if(target.triggerState){
+      const key="rvTriggers."+JSON.stringify([target.probe.address,target.board,target.plan.idcode,hart]);
+      this.ebreakKey="dcsr."+key;
+      this.triggerRecord=()=>target.triggerState.get(key);
+      if(target.request==="attach" && this.triggerRecord())client.beforePoint=async()=>{
+        await this.recoverTriggers();
+        client.beforePoint=undefined;
+      };
+      client.saveTriggers=async receipts=>{
+        if(!receipts.length && !this.triggerRecord())return;
+        await target.triggerState.update(key,receipts.length?receipts:undefined);
+      };
+    }
+  }
+  async ebreakBits(){
+    const r=await this.client.call("register_batch",{mode:"riscv_csr",ops:[{op:"read",csr:0x7b0}]});
+    if(!Number.isInteger(r.items?.[0]?.value))throw Error("DCSR read failed");
+    return r.items[0].value;
+  }
+  // Match probex-core DCSR_EBREAK_MASK. Only the current hart and the bits
+  // missing before the first software patch belong to this launch.
+  async borrowEbreak(){
+    if(!this.ebreakKey || this.ebreakLoan!=null)return;
+    const bits=0xb000&~await this.ebreakBits();
+    if(bits)await this.target.triggerState.update(this.ebreakKey,bits);
+    this.ebreakLoan=bits;
+  }
+  async releaseEbreak(){
+    if(!this.ebreakKey)return;
+    const bits=this.target.triggerState.get(this.ebreakKey)&0xb000;
+    if(bits){
+      const current=await this.ebreakBits();
+      if(current&bits){
+        const r=await this.client.call("register_batch",{mode:"riscv_csr",ops:[
+          {op:"write",csr:0x7b0,value:(current&~bits)>>>0},{op:"read",csr:0x7b0}]});
+        if(!Number.isInteger(r.items?.[1]?.value) || (r.items[1].value&bits))throw Error("DCSR restore failed");
+      }
+      await this.target.triggerState.update(this.ebreakKey,undefined);
+    }
+    this.ebreakLoan=undefined;
+  }
+  // Only the original hart can consume its firmware receipts. Never discover
+  // or stop a passive target on attach. An explicit point edit already owns it.
+  async recoverTriggers(client=this.client){
+    const receipts=this.triggerRecord?.();
+    if(!receipts?.length)return;
+    const result=await client.call("breakpoints",{action:"rv_restore",receipts});
+    if(result.restored)await this.client.saveTriggers([]);
+  }
+  async releaseLostTriggers(){
+    if(!this.triggerRecord?.()?.length)return;
+    const {child}=this.client;
+    if(child.exitCode==null && child.signalCode==null)
+      await new Promise(resolve=>child.once("close",resolve));
+    const t=this.target,client=new ProbeClient();
+    let opened=false,resume=false;
+    try{
+      await client.init();
+      const info=await client.call("session_open",{...this.connection,probe:t.probe.address,clock_hz:t.clock*1e6});
+      opened=true;
+      if(Number(info.interface.idcode)!==t.plan.idcode || info.opened.default_hart!==this.connection.hart ||
+          info.opened.probe!==t.probe.address)return;
+      const {result}=await client.call("core_control",{action:"status"});
+      if(result.state==="running"){
+        await client.call("core_control",{action:"halt"});
+        resume=true;
+      }
+      await this.recoverTriggers(client);
+    }finally{
+      try{
+        if(resume)await client.call("core_control",{action:"resume"});
+        if(opened)await client.call("session_manage",{action:"close"});
+      }finally{client.close()}
+    }
   }
   async control(action,options={}) {
     this.stopRegisters=undefined;
@@ -682,6 +762,7 @@ class Board extends TargetBoard {
     if(!["running","halted"].includes(state)) throw Error(pxText("无法确认 Hart {0} 状态",hart));
     this.originalState=state;
     if(state==="running") await this.control("halt");
+    await this.recoverTriggers();
     if(t.initScript)await require("./init-script.cjs").run(this);
     // The Flash algorithm uses scratch RAM and resets the target. Install
     // file-backed RAM ranges afterwards. A Flash LMA copied to a RAM VMA
@@ -690,6 +771,7 @@ class Board extends TargetBoard {
       await this.loadFlash(payload.flash,windows);
       await t.flashRecovery?.downloaded();
     }
+    await this.releaseEbreak();
     const resetRam=require("./drivers.cjs").resetStage(t,t.plan)==="ram";
     if(t.postResetScript){
       if(resetRam)await this.resetAndHalt();
@@ -732,7 +814,7 @@ class Board extends TargetBoard {
     }
   }
   async release() {
-    if(this.client.closed)return;
+    if(this.client.closed)return this.releaseLostTriggers();
     try {
       if(this.target.request==="attach") {
         // Leave a running hart alone. Only release points that we installed
@@ -743,6 +825,7 @@ class Board extends TargetBoard {
       } else if(this.originalState) {
         if((await this.control("status")).state==="running") await this.control("halt");
         await this.removeFlashPoints();
+        await this.releaseEbreak();
         await this.target.flashRecovery?.released();
         for(const point of this.watches.values())await this.watch(point,false);
         for(const address of this.points) await this.point(address,false);

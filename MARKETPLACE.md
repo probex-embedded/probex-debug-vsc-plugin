@@ -2,7 +2,7 @@
 
 Debug Cortex-M and RISC-V firmware in VS Code. Set a breakpoint in C or C++, follow the matching instruction, and inspect the registers and memory behind it. The ProbeX runtime and Insight ELF/DWARF engine ship with the extension. No external GDB server is required.
 
-**0.1.0 Public Preview** · Windows x64 and Linux x64 · VS Code 1.85+ · English and 简体中文
+**0.1.0** · Windows x64 and Linux x64 · VS Code 1.85+ · English and 简体中文
 
 ## From a source line to a register
 

@@ -22,6 +22,22 @@ function recovery(t,state){
     }
     return previous.get(entry);
   }
+  // Recover only an explicit launch's own orphan sites. The extra sector
+  // contributes no ELF payload: merge() changes only confirmed trap bytes.
+  function ranges(){
+    const result=[];
+    for(const entry of prior)for(const pc of entry.sites){
+      if(t.plan.ranges.some(r=>r.type==="flash" && r.start<=pc && pc+2<=r.end))continue;
+      const bank=t.plan.memoryMap.find(b=>b.type==="flash" && b.start<=pc && pc+2<=b.end);
+      if(!bank)continue;
+      if(t.plan.machine===40){
+        if(t.plan.flashBanks?.filter(b=>b.start<=pc && pc+2<=b.end && b.loader && b.sectors?.length).length!==1)continue;
+      }else if(bank.loader!=="xpi-v1" || !bank.sectorSize)continue;
+      if(oldLoads(entry).some(p=>p.address<=pc && pc+2<=p.address+p.data.length))
+        result.push({type:"flash",start:pc,end:pc+2,region:bank.name});
+    }
+    return result;
+  }
   const restored=new Set();
   let entries=prior;
   async function save(next){
@@ -29,12 +45,15 @@ function recovery(t,state){
     entries=next;
   }
   return {
+    ranges,
     // Record before the first mutation. A hardware point can be demoted to
     // software by the scheduler without another setBreakpoints request.
-    async arm(sites){
-      const next=new Set([...pending,...sites]);
+    async arm(addresses){
+      const next=new Set([...pending,...addresses]);
       if(next.size===pending.size)return;
-      await save([...entries.filter(e=>e.image!==image),{image,file:t.elfPath,sites:[...next]}]);
+      const sites=new Set(next);
+      for(const e of entries)if(e.image===image)for(const pc of e.sites)sites.add(pc);
+      await save([...entries.filter(e=>e.image!==image),{image,file:t.elfPath,sites:[...sites]}]);
       for(const pc of next)pending.add(pc);
     },
     merge(base,current,desired,loads){
@@ -52,8 +71,7 @@ function recovery(t,state){
         const trap=thumb?[0,0xbe]:(code[0]&3)===3?[0x73,0,0x10,0]:[2,0x90];
         if(code.length<trap.length || offset+trap.length>current.length)continue;
         if(!active && loads.some(p=>p.address<pc+trap.length && pc<p.address+p.data.length))continue;
-        resolved.add(pc);
-        if(!trap.every((b,i)=>current[offset+i]===b))continue;
+        if(!trap.every((b,i)=>current[offset+i]===b)){resolved.add(pc);continue;}
         if(!active){
           // A gap in the new ELF may contain a trap from the previous launch.
           // Require matching adjacent code before using that ELF in the gap.
@@ -61,6 +79,7 @@ function recovery(t,state){
           if(n<2 || !segment.data.subarray(pos+trap.length,pos+trap.length+n)
             .equals(current.subarray(offset+trap.length,offset+trap.length+n)))continue;
         }
+        resolved.add(pc);
         if(trap.every((b,i)=>code[i]===b))continue; // an application's own trap
         code.copy(desired,offset,0,trap.length);
         restored.add(pc);
@@ -74,7 +93,8 @@ function recovery(t,state){
       if(restored.size)t.flash.restored=[...restored];
     },
     async released(){
-      if(pending.size)await save(entries.filter(e=>e.image!==image));
+      if(pending.size)await save(entries.map(e=>e.image===image?
+        {...e,sites:e.sites.filter(pc=>!pending.has(pc))}:e).filter(e=>e.sites.length));
     }
   };
 }

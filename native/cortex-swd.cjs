@@ -5,6 +5,7 @@
 // changes CPU state, reads an ELF location or programs a breakpoint.
 const {text:pxText}=require("../prototype/i18n.js");
 const {hex}=require("../prototype/session.js");
+const dwtRecovery=require("./dwt-recovery.cjs");
 const load=require("./cortex-load.cjs");
 const {access}=require("./hardware-points.cjs");
 const {peripheralReadIssue}=require("./memory-map.cjs");
@@ -60,6 +61,10 @@ class CortexBoard extends TargetBoard {
     // the runtime owns its token, displacement and journal.
     this.autoPoints=new Set();
     this.ap=target.connection.ap;
+    if(target.fpbState)this.fpbKey="fpb."+JSON.stringify([
+      target.probe.address,target.board,target.coreId,this.ap,target.connection.apv2?.base]);
+    if(this.fpbKey)this.controlKey="control."+this.fpbKey.slice(4);
+    if(this.fpbKey)this.dwtKey="dwt."+this.fpbKey.slice(4);
     Object.assign(this.protocol,{memoryPath:"MEM-AP",sampleCommand:"0x0F",ap:this.ap});
   }
   async open(){
@@ -245,6 +250,7 @@ class CortexBoard extends TargetBoard {
   // Enrich published stops only. Internal stepping and passive attach never
   // request the extended register banks. Capabilities belong to this AP.
   async capture(observation,values){
+    if(this.autoPoints.size && this.autoPoints.size>this.fpb?.original.length)await this.commitFpb();
     const scene=await super.capture(observation,values);
     const {isa}=this.target.plan;
     if(isa?.startsWith("Armv8") && this.connection.trustZone!==false && this.protocol.apView!=="disabled"){
@@ -405,7 +411,7 @@ class CortexBoard extends TargetBoard {
           point_kind:watch?(options.wp_mode==="read_write"?"access":options.wp_mode):"execute"}:
           {action:"apv2_remove",token:id})});
       const {receipt,slot,observed_dwt_matches}=result;
-      r={...receipt.core,pc:receipt.pc,status:receipt.status.toUpperCase(),cleanup:receipt.cleanup.toUpperCase(),
+      r={...receipt.core,dwt_receipt:receipt.dwt_receipt,pc:receipt.pc,status:receipt.status.toUpperCase(),cleanup:receipt.cleanup.toUpperCase(),
         address,slot,observed_dwt_matches,set:enable && !!receipt.token,cleared:!enable,point_id:enable?receipt.token:id};
     }else r=await this.client.call("breakpoints",{action,address:hex(address),ap:this.ap,point_id:id,...options});
     if(r.ap!=null && r.ap!==this.ap || r.cleanup && r.cleanup!=="OK" || r.status && r.status!=="OK" ||
@@ -423,10 +429,133 @@ class CortexBoard extends TargetBoard {
     }
     return r;
   }
+  async saveControl(){
+    if(!this.controlKey)return;
+    const loan={dpidr:this.target.dpidr,faultBits:this.faultBits??0,
+      debug:this.originalDebug===false && this.originalState==="running"};
+    this.controlLoan=loan.debug || !!loan.faultBits;
+    await this.target.fpbState.update(this.controlKey,loan.debug || loan.faultBits?loan:undefined);
+  }
+  async recoverControl(relaunch){
+    const state=this.target.fpbState,loan=state?.get(this.controlKey);
+    if(!loan || loan.dpidr!==this.target.dpidr)return;
+    if(loan.faultBits){
+      this.faultBits=loan.faultBits&0x7f0;
+      await this.catchFaults(false);
+    }
+    // Transfer a borrowed debug enable to a new launch. Never resume a stopped
+    // CPU to release C_DEBUGEN. Leave that decision to the session owner.
+    if(loan.debug){
+      if(relaunch)this.originalDebug=false;
+      else{
+        const dhcsr=await this.cpuWord(0xe000edf0);
+        if(dhcsr&0x20000)return;
+        if(dhcsr&1)await this.writeWord(0xe000edf0,0xa05f0000);
+      }
+    }
+    await state.update(this.controlKey,undefined);
+  }
+  async recoverPoints(){
+    await dwtRecovery.recover(this);
+    await this.recoverFpb();
+  }
+  async recoverFpb(){
+    const saved=this.target.fpbState?.get(this.fpbKey);
+    if(!saved || saved.dpidr!==this.target.dpidr)return;
+    await this.restoreFpb(saved,saved.sites);
+    await this.target.fpbState.update(this.fpbKey,undefined);
+  }
+  async beginFpb(add){
+    if(!this.link.client.child)return;
+    if(!this.fpb){
+      // Passive attach only takes ownership on an explicit breakpoint edit.
+      if(this.target.request==="attach")await this.recoverFpb();
+      const [ctrl]=await this.exact([0xe0002000]);
+      const count=((ctrl>>>8)&0x70)|((ctrl>>>4)&15);
+      const slots=Array.from({length:count},(_,i)=>0xe0002008+4*i);
+      const original=slots.length?await this.exact(slots):[];
+      this.fpb={ctrl,original,dpidr:this.target.dpidr};
+    }
+    // Hardware/Flash placement can change on resume. Persist intent before
+    // a batch mutates the target, including partially installed batches.
+    if(this.target.fpbState && this.fpb.original.length){
+      const sites=[...new Set([...this.points,...add])];
+      if(sites.length===this.fpb.sites?.length && sites.every(pc=>this.fpb.sites.includes(pc)))return;
+      await this.target.fpbState.update(this.fpbKey,{...this.fpb,sites});
+      this.fpb.sites=sites;
+    }
+  }
+  async commitFpb(){
+    if(!this.fpb?.sites || this.releasing)return;
+    const {ctrl,original}=this.fpb;
+    const sites=[...this.points];
+    const values=this.fpbValues(ctrl,sites);
+    const current=values.size?await this.exact(original.map((_,i)=>0xe0002008+4*i)):[];
+    const installed=current.map((v,i)=>!(original[i]&1) && values.has(v)?v:null);
+    if(JSON.stringify(this.fpb.installed)===JSON.stringify(installed) && this.fpb.sites.length===sites.length)return;
+    this.fpb={...this.fpb,installed,sites};
+    await this.target.fpbState.update(this.fpbKey,sites.length?this.fpb:undefined);
+  }
+  // Match probex_cortex::programmer::fpb_encoding.
+  fpbValues(ctrl,sites){
+    const values=new Set();
+    for(const pc of sites){
+      if(ctrl>>>28===1)values.add((pc|1)>>>0);
+      if(ctrl>>>28===0 && pc<0x20000000)
+        values.add(((pc&0x1ffffffc)|(pc&2?0x80000000:0x40000000)|1)>>>0);
+    }
+    return values;
+  }
+  async restoreFpb({ctrl,original,installed},sites){
+    const slots=original.map((_,i)=>0xe0002008+4*i);
+    const values=this.fpbValues(ctrl,sites);
+    if(!slots.length || !values.size)return;
+    const [now,...current]=await this.exact([0xe0002000,...slots]);
+    if((now>>>1)!==(ctrl>>>1))return;
+    const removed=[];
+    for(const [i,value] of current.entries()){
+      if(original[i]&1 || !values.has(value) || (installed && installed[i]!==value))continue;
+      await this.writeWord(slots[i],original[i]);
+      current[i]=original[i];
+      removed.push(i);
+    }
+    if(removed.length){
+      const check=await this.exact(removed.map(i=>slots[i]));
+      if(check.some((v,j)=>v!==original[removed[j]]))
+        throw Error("FPB restore failed");
+    }
+    if(removed.length && !(ctrl&1) && !current.some(v=>v&1))
+      await this.writeWord(0xe0002000,ctrl|2);
+  }
+  async releaseLostPoints(){
+    if(!this.fpb && !this.dwtTouched && !this.controlLoan)return;
+    // Wait for USB ownership to be released. Serialize sibling APs and
+    // open only a memory port, never launch, reset, halt or download.
+    const {child}=this.link.client;
+    if(child.exitCode==null && child.signalCode==null)
+      await new Promise(resolve=>child.once("close",resolve));
+    await this.link.serialize(async()=>{
+      const t=this.target;
+      const port=new CortexBoard({...t,request:"attach",fpbState:t.fpbState},new ProbeClient(
+        undefined,undefined,[],false,undefined,"",t.plan.dfp));
+      try{
+        await port.open();
+        if(port.target.dpidr!==t.dpidr)return;
+        await port.selectView();
+        if(this.controlLoan)await port.recoverControl(false);
+        if(this.dwtTouched)await dwtRecovery.recover(port);
+        if(this.fpb)await port.restoreFpb(this.fpb,this.fpb.sites??this.points);
+        if(this.fpb?.sites)await t.fpbState.update(this.fpbKey,undefined);
+      }finally{
+        try{await port.restoreView()}finally{await port.client.release()}
+      }
+    });
+  }
   async installPoints(rounds){
     const errors=new Map(),t=this.target;
     const limit=(this.nativeCaps?.actions & (1<<16))?this.nativeCaps.max_points:0;
     const fresh=[...new Set(rounds.flat())].filter(pc=>!this.points.has(pc));
+    if(fresh.length)await this.beginFpb(fresh);
     // Keep source priority order and split only at loader or capability boundaries.
     const bank=pc=>limit>1 && t.byAddress.has(pc) && this.canFlashPoint(pc,true)
       ?t.plan.flashBanks.find(b=>b.loader && pc>=b.start && pc<b.end):undefined;
@@ -454,15 +583,18 @@ class CortexBoard extends TargetBoard {
         try{await this.point(pc,true,true)}catch(e){errors.set(pc,e.message)}
       }
     }
+    if(fresh.length)await this.commitFpb();
     return errors;
   }
   async point(address,enable,persistent=false){
     if(this.points.has(address)===enable)return;
     if(!this.target.byAddress.has(address))throw pxText.error("无效断点地址");
+    if(enable)await this.beginFpb([address]);
     if(enable?this.canFlashPoint(address,persistent):this.autoPoints.has(address)){
       try{
         if(enable)this.runtimePoints=true;
         await this.flashPoint(address,enable,persistent);
+        await this.commitFpb();
         return;
       }catch(error){
         // A device without a patch algorithm still has ordinary FPB.
@@ -472,13 +604,28 @@ class CortexBoard extends TargetBoard {
     await this.comparator(false,address,enable,{kind:"hardware"});
     if(enable)this.points.add(address);
     else this.points.delete(address);
+    await this.commitFpb();
   }
   async watch(point,enable){
     const {address,size,accessType}=point;
     if(this.watches.has(address)===enable)return;
+    if(enable && this.dwtKey && !this.dwt && this.target.request==="attach")
+      await dwtRecovery.recover(this);
+    const receipt=enable && this.dwtKey && ((await this.routedCapabilities()).actions & (1<<17));
+    const snapshot=enable && this.dwtKey && !receipt?await dwtRecovery.prepare(this,point):undefined;
+    if(receipt || snapshot)this.dwtTouched=true;
+    if(snapshot){
+      await dwtRecovery.arm(this,point,snapshot);
+    }
     const result=await this.comparator(true,address,enable,enable?{wp_mode:access[accessType],wp_length:size}:{});
-    if(enable)this.watches.set(address,{point,slot:result.slot,address});
-    else this.watches.delete(address);
+    if(enable){
+      this.watches.set(address,{point,slot:result.slot,address});
+      if(receipt)await dwtRecovery.recordNative(this,point,result.slot,result.dwt_receipt);
+      else if(snapshot)await dwtRecovery.record(this,point,result.slot,snapshot);
+    }else{
+      this.watches.delete(address);
+      await dwtRecovery.forget(this,address);
+    }
   }
   async matchPoint(obs,snapshot){
     const state=snapshot??(await this.control("stop_snapshot")).stop_snapshot;
@@ -555,7 +702,10 @@ class CortexBoard extends TargetBoard {
     if(enable){
       const mask=/^Armv(6|8-M Baseline)/.test(this.target.plan.isa)?0x400:0x7f0;
       this.faultBits=mask&~value;
-      if(this.faultBits)await this.writeWord(demcr,(value|mask)>>>0);
+      if(this.faultBits){
+        await this.saveControl();
+        await this.writeWord(demcr,(value|mask)>>>0);
+      }
     }else{
       await this.writeWord(demcr,(value&~this.faultBits)>>>0);
       this.faultBits=0;
@@ -661,6 +811,8 @@ class CortexBoard extends TargetBoard {
     await this.control("status");
   }
   async read(address,length){
+    const flash=await load.inspectFlash(this,address,length);
+    if(flash)return flash;
     if(length>4096){
       const chunks=await this.chunks([{start:address,end:address+length}]);
       return Buffer.concat(chunks.map(c=>c.data));
@@ -730,7 +882,11 @@ class CortexBoard extends TargetBoard {
     if(errors.length)throw new AggregateError(errors,errors.map(e=>e.message).join(" · "));
   }
   async release(){
-    if(this.client.closed){this.stage?.dispose();return this.client.release()}
+    if(this.client.closed){
+      try{await this.releaseLostPoints()}
+      finally{this.stage?.dispose();await this.client.release()}
+      return;
+    }
     const launching=this.download && this.originalState;
     this.releasing=true;
     try{
@@ -738,12 +894,14 @@ class CortexBoard extends TargetBoard {
       if(launching && (await this.control("status")).state==="running" &&
         (this.runtimePoints || this.autoPoints.size || this.resetOnExit || this.originalState==="halted"))await this.control("halt");
       await this.releasePoints();
+      if(this.fpb?.sites)await this.target.fpbState.update(this.fpbKey,undefined);
       await this.target.flashRecovery?.released();
       if(this.faultBits)await this.catchFaults(false);
       if(launching)await load.restore(this);
       else if(this.pausedByUs)await this.control("resume");
       if(this.controlled && this.originalDebug===false && this.originalState==="running" && this.lastObservation?.state==="running")
         await this.writeWord(0xe000edf0,0xa05f0000);
+      if(this.controlKey && (launching || this.controlled))await this.target.fpbState.update(this.controlKey,undefined);
     }finally{
       try{
         await this.restoreView();

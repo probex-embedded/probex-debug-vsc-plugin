@@ -10,7 +10,7 @@
   "icon": "native/probex-icon.png",
   "version": "0.1.0",
   "private": true,
-  "preview": true,
+  "preview": false,
   "engines": {
     "vscode": "^1.85.0"
   },

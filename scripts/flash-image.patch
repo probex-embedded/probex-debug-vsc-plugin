@@ -254,7 +254,7 @@
      let pack_path = parse::opt_str(args, "dfp")
          .map(|path| {
              let dir = std::path::Path::new(path);
-@@ -79,6 +79,20 @@
+@@ -79,6 +79,21 @@
      }
      let address = parse::opt_u32(args, "address")?;
      let bank = parse::opt_u32(args, "flash_base")?;
@@ -263,6 +263,7 @@
 +        let method=profile.flash_method(&mut settings,bank).map_err(ToolError::invalid_params)?;
 +        if let probex_cortex::programmer::FlashMethod::Flm(loader,_) = method {
 +            if loader.flash_api.is_some() {
++                if size == 0 { return Ok(json!({"mapped":false})); }
 +                let start=address.ok_or_else(||ToolError::invalid_params("Missing Flash address"))?;
 +                let bytes=ctx.client.controller_read(SessionId(sid),settings,loader,start,size)
 +                    .map_err(ToolError::from_client)?;

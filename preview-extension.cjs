@@ -542,6 +542,8 @@ exports.activate = function activate(context) {
       const t=await prepareHardwareTarget(config,folder,++generation);
       try{
         Object.assign(t,scripts);
+        if(t.driver==="riscv-jtag")Object.defineProperty(t,"triggerState",{value:context.globalState});
+        if(t.driver==="cortex-swd")Object.defineProperty(t,"fpbState",{value:context.globalState});
         Object.defineProperty(t,'flashRecovery',{value:require('./native/flash-recovery.cjs').recovery(t,context.globalState)});
         t.catchFaults=config.catchFaults===true && t.request==="launch" && t.driver==="cortex-swd";
         if(t.request==="launch" && config.secondaryCores?.length)

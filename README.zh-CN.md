@@ -5,7 +5,7 @@
 **在 VS Code 中使用 ProbeX 原生调试嵌入式 C / C++ 固件。**  
 从源码断点一路联动到反汇编指令，实时查看 CPU 寄存器、SVD 外设、内存与 RTOS 任务现场，并支持示波器波形采样、SEGGER RTT、SWO 和 SystemView 时间线。ProbeX 调试运行时与 Insight ELF / DWARF 引擎随扩展内置，无需额外安装 GDB 服务器。
 
-**0.1.0 公开预览版** · **VS Code 1.85+** · **简体中文 / English** · **Linux / Windows / macOS**
+**0.1.0 正式版** · **VS Code 1.85+** · **简体中文 / English** · **Linux x64 / Windows x64**
 
 > [使用手册](docs/USER_GUIDE.md) · [Marketplace 介绍页](MARKETPLACE.md) · [更新记录](CHANGELOG.md) · [目标适配与验证范围](docs/portability/README.md) · [ACP 协作适配器](docs/acp.md)
 
@@ -42,7 +42,6 @@
    在 VS Code 扩展视图的「…」菜单中选择 **从 VSIX 安装…**，选择与当前主机平台对应的安装包。
    - **Windows**：需要为探针安装 WinUSB 驱动。
    - **Linux**：需要当前用户具备探针 USB 访问权限（如配置 `udev` 规则）。
-   - **macOS**：直接通过系统 IOKit 访问 USB（无需额外安装 `libusb`）。
 2. **连接探针并打开工程**  
    将 ProbeX 探针连接到已供电的目标板，在 VS Code 中打开固件工程并信任工作区。
 3. **开始调试**  
