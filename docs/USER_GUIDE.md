@@ -15,9 +15,9 @@
 
 On Mac, check the last line of `code --version` or open **About Visual Studio Code**. Choose x64 for Intel VS Code running under Rosetta, even on Apple Silicon.
 
-1. 先结束已有调试会话。按 Ctrl+Shift+X（macOS 使用 ⇧⌘X），在扩展视图的「…」菜单选择「从 VSIX 安装…」，打开对应文件。按 VS Code 提示重新加载窗口。
+1. 先结束已有调试会话。如果已安装旧 ID 的版本，请先按下方升级说明停用它。按 Ctrl+Shift+X（macOS 使用 ⇧⌘X），在扩展视图的「…」菜单选择「从 VSIX 安装…」，打开对应文件。按 VS Code 提示重新加载窗口。
 2. 如果已经装过同版本体验包，在安装包目录运行下方对应命令覆盖安装。若未配置 code 命令，可使用上面的菜单。
-3. 在扩展视图搜索 `@id:probex-embedded.probex-debug`，确认已启用且版本为 0.1.0。打开工程，按 F1 搜索 ProbeX。只想浏览源码时可以离线打开 ELF，无需连接开发板。
+3. 在扩展视图搜索 `@id:ProbeXEmbedded.probex-debug`，确认已启用且版本为 0.1.0。打开工程，按 F1 搜索 ProbeX。只想浏览源码时可以离线打开 ELF，无需连接开发板。
 
 Use VS Code desktop 1.85 or newer. End active debug sessions, then open **Extensions → … → Install from VSIX…**. Select the file for your host and reload if prompted. To replace a build with the same version, run the matching command from the download folder.
 
@@ -51,9 +51,9 @@ The debug runtime, SWO receiver and Insight symbol engine are bundled. Open your
 
 ## 从体验版升级 / Upgrading
 
-扩展 ID 为 `probex-embedded.probex-debug`。首次安装前停用旧的 probex-preview 或 probex-debug-preview，避免两个调试器同时注册。保留项目里的 .vscode/launch.json、type 为 probex 的真机配置和 probex.* 设置。旧扩展的私有工作区记录不会自动迁移。若使用记住的连接，请重新选择一次探针和 ELF。旧模拟工程的 profile 不适用于正式包。
+扩展 ID 为 `ProbeXEmbedded.probex-debug`。VS Code 将旧包 `probex-embedded.probex-debug` 和正式包视为两个扩展。安装前请停用旧包及早期的 probex-preview 或 probex-debug-preview，避免两个调试器同时注册。保留项目里的 .vscode/launch.json、type 为 probex 的真机配置和 probex.* 设置。旧扩展的私有工作区记录不会自动迁移。若使用记住的连接，请重新选择一次探针和 ELF。旧模拟工程的 profile 不适用于正式包。
 
-Disable the older preview extension before installing. Project launch configurations and settings remain usable. Select the probe and ELF again if they were stored only in the previous extension.
+VS Code treats `ProbeXEmbedded.probex-debug` as a new extension. Disable `probex-embedded.probex-debug` and any earlier preview before installing. Project launch configurations and settings remain usable. Select the probe and ELF again if they were stored only in the previous extension.
 
 ## 第一次调试
 

@@ -39,7 +39,7 @@ interface ProbeX {
 export async function registerBridge(
   context: vscode.ExtensionContext, adapter: AcpAdapter
 ) {
-  const ext = vscode.extensions.getExtension<ProbeX>("probex-embedded.probex-debug");
+  const ext = vscode.extensions.getExtension<ProbeX>("ProbeXEmbedded.probex-debug");
   if (!ext) return;
   const probeX = await ext.activate();
   const registration = probeX.registerAcpProvider(context.extension.id, adapter);
