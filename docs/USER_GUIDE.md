@@ -4,12 +4,18 @@
 
 使用桌面版 VS Code 1.85 或更新版本。按运行扩展的主机选择安装包，与目标芯片的架构无关。
 
-| Host | VSIX | USB |
+| 主机 / Host | VSIX | 选择与准备 / Requirements |
 | --- | --- | --- |
 | Windows x64 | `probex-debug-0.1.0-win32-x64.vsix` | WinUSB |
 | Linux x64 | `probex-debug-0.1.0-linux-x64.vsix` | 当前用户需有探针访问权限 / USB device permissions |
+| macOS Apple Silicon | `probex-debug-0.1.0-darwin-arm64.vsix` | VS Code arm64 |
+| macOS Intel | `probex-debug-0.1.0-darwin-x64.vsix` | VS Code x64 |
 
-1. 先结束已有调试会话。按 Ctrl+Shift+X，在扩展视图的「…」菜单选择「从 VSIX 安装…」，打开对应文件。按 VS Code 提示重新加载窗口。
+在 Mac 上运行 `code --version` 查看最后一行架构。若 Apple Silicon 上运行的是 Rosetta 下的 Intel 版 VS Code，请选择 x64。没有安装 code 命令时，可在“关于 Visual Studio Code”中查看架构，直接用菜单安装。
+
+On Mac, check the last line of `code --version` or open **About Visual Studio Code**. Choose x64 for Intel VS Code running under Rosetta, even on Apple Silicon.
+
+1. 先结束已有调试会话。按 Ctrl+Shift+X（macOS 使用 ⇧⌘X），在扩展视图的「…」菜单选择「从 VSIX 安装…」，打开对应文件。按 VS Code 提示重新加载窗口。
 2. 如果已经装过同版本体验包，在安装包目录运行下方对应命令覆盖安装。若未配置 code 命令，可使用上面的菜单。
 3. 在扩展视图搜索 `@id:probex-embedded.probex-debug`，确认已启用且版本为 0.1.0。打开工程，按 F1 搜索 ProbeX。只想浏览源码时可以离线打开 ELF，无需连接开发板。
 
@@ -27,7 +33,19 @@ code --install-extension .\probex-debug-0.1.0-win32-x64.vsix --force
 code --install-extension ./probex-debug-0.1.0-linux-x64.vsix --force
 ```
 
-安装包已包含 ProbeX 调试运行时、SWO 接收程序和 Insight ELF/DWARF 引擎。无需另装 GDB Server、ProbeX Insight 或 Node.js。编译工程仍需工程自己的工具链。
+**macOS Apple Silicon (arm64)**
+
+```sh
+code --install-extension ./probex-debug-0.1.0-darwin-arm64.vsix --force
+```
+
+**macOS Intel (x64)**
+
+```sh
+code --install-extension ./probex-debug-0.1.0-darwin-x64.vsix --force
+```
+
+安装包已包含 ProbeX 调试运行时、SWO 接收程序和 Insight ELF/DWARF 引擎。无需另装 GDB、GDB Server、ProbeX Insight 或 Node.js。编译工程仍需工程自己的工具链。
 
 The debug runtime, SWO receiver and Insight symbol engine are bundled. Open your project and run **ProbeX: Configure Probe, Device and ELF**. Attach leaves a running target undisturbed on connection. Launch can overwrite target memory and Flash. Build your firmware separately with its project toolchain.
 
@@ -39,7 +57,7 @@ Disable the older preview extension before installing. Project launch configurat
 
 ## 第一次调试
 
-1. 安装适合主机的 Windows x64 或 Linux x64 VSIX。打开工程目录，连接探针并给目标板供电。Windows 需要 WinUSB，Linux 需要当前用户具备 USB 访问权限。
+1. 按上表安装对应的 VSIX。打开工程目录，连接探针并给目标板供电。
 2. 按 F1，选择 **ProbeX: 配置探针、设备与 ELF**。按探针标识选择设备，再选芯片或开发板、内核和时钟。首次按 F5 时如需选择调试器，选 ProbeX。
 3. **仅附加**保留正在运行的程序，不自动停核或下载。可以稍后加载对应 ELF。**下载并调试**会改写目标。选择带调试信息的 ELF，由加载段和目标内存映射决定 RAM 或 Flash 写入。**离线浏览**无需连接探针。
 4. F9 切换断点，F5 继续，F10 单步跳过，F11 单步进入。停下后在原生调用堆栈中选择栈帧，Watch 跟随该帧。Mixed 默认混排源码与指令。固定视图后点击 PC 返回当前指令。
@@ -63,6 +81,13 @@ Disable the older preview extension before installing. Project launch configurat
 - 使用本地设备包时，配置 cmsisPack 为 .pack 路径，device 为包中的 Dname 或 Dvariant，多核包用 coreId 指定处理器。包提供可用的副核启动序列时可省略 startScript。否则使用设备文档提供的启动步骤，脚本中的 $vector 代表副核向量表地址。
 - initScript 在停核后、下载前执行。脚本每行一条指令，支持 read32、write32、setbits32、clearbits32、delay、halt、reset。副核脚本不能暂停或复位主核。只运行来源可信且匹配目标的脚本。
 
+## 观测与协作 / Live tools and collaboration
+
+- **探针加速 / Probe acceleration**　兼容固件可批量处理断点。示波器使用探针时钟记录采样时间。Compatible firmware batches breakpoint operations and timestamps waveform samples on the probe.
+- **实时观测 / Live observation**　从底部 ProbeX 面板选择示波器、周期采样、内存或 RTT。Open Oscilloscope, Periodic Sampling, Memory or SEGGER RTT in the ProbeX panel.
+- **RTOS**　打开时间线，采集或导入 SystemView 录制，拖动 A/B 游标分析任务和中断。Open Timeline, capture or import SystemView events and select an interval with the A/B cursors.
+- **AI**　可选用 VS Code 模型或 ACP 智能体分析选定的停机现场或时间区间。Review the selected stop or interval before sharing with a VS Code model or ACP agent. Offline debugging needs no AI account.
+
 ## 排查与限制
 
 | 现象 | 检查事项 |
@@ -81,4 +106,4 @@ Open your project and run **ProbeX: Configure Probe, Device and ELF**. Select th
 
 Automatically launched peers arm hardware breakpoints while running. Manual attach defers breakpoint installation until you pause. For two running cores, attach to the second core on the same probe at the same clock. Switch sessions in Call Stack. To launch a RAM worker, adapt the secondaryCores fragment above. Use distinct access ports and non-overlapping memory. Supply a startScript or a supported pack sequence. Program persistent images separately. Set cmsisPack to a local pack, device to Dname or Dvariant and coreId to the processor. Use trusted initialization scripts only.
 
-If discovery fails, check WinUSB or Linux USB permissions and close competing sessions. Check DWARF and sourceFileMap for unresolved sources. Flash operations depend on the memory map and programming algorithm. Live reads require target support. SystemView requires firmware instrumentation. Reattach after a disconnect and reload interrupted downloads. Dual-core recovery after physical unplug remains unverified. AI sharing is optional. Check the selected context before sending it to your provider.
+If discovery fails, check the probe connection, WinUSB on Windows or device permissions on Linux. Close competing sessions. Check DWARF and sourceFileMap for unresolved sources. Flash operations depend on the memory map and programming algorithm. Live reads require target support. SystemView requires firmware instrumentation. Reattach after a disconnect and reload interrupted downloads. Dual-core recovery after physical unplug remains unverified. AI sharing is optional. Check the selected context before sending it to your provider.

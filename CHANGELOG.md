@@ -1,36 +1,31 @@
-# ProbeX Debug
+# ProbeX Debug 0.1.0 · Release Notes / 发行说明
 
-## 0.1.0
+**VS Code 1.85+** · Windows x64 · Linux x64 · macOS Apple Silicon (arm64) & Intel (x64) · English / 简体中文
 
-**首发平台**　Windows x64、Linux x64，桌面版 VS Code 1.85 及以上。
+## English
 
-### 调试与观测
+- **ProbeX acceleration** — Compatible firmware handles grouped breakpoint operations and timestamps waveform samples on the probe.
+- **Native debugging without GDB** — The bundled runtime and Insight ELF/DWARF engine support Cortex-M and RISC-V. Keep native Call Stack, Watch and breakpoints alongside mixed source and disassembly.
+- **Live observation** — Attach without automatic halt, reset or download. Inspect memory, plot variables, use SEGGER RTT and record SWO/ITM on supported targets.
+- **RTOS analysis** — Follow task-aware steps, capture or replay SystemView events and compare task execution, ready waits and interrupts between cursors.
+- **Optional AI collaboration** — Share selected stops or intervals with a VS Code model or ACP agent. Local debugging works offline.
 
-- 使用 VS Code 原生断点、调用堆栈和 Watch。Mixed 默认混排源码与指令，重新编译后重启调试即可刷新同一路径的 ELF。
-- 根据 ELF 加载段与设备内存映射选择 RAM 或 Flash。支持的目标在硬件断点耗尽后可使用 Flash 软件断点。
-- 支持多核调试、RTOS 任务查看、核寄存器、SVD 外设、内存、RTT、周期采样、示波器以及 SystemView 时间线。
-- 异常退出后，下一次下载调试可根据 ELF 恢复可确认的 Flash 断点。支持按会话归属恢复 Cortex-M FPB、DWT 和 RISC-V 触发器。支持安装回执的固件可直接报告 DWT 槽位，减少读取命中标志。
-- 保留被动附加模式。仅附加不会自动下载或执行 Flash 修复。
+### Installation and recovery
 
-### 升级与限制
+- Choose the VSIX matching the VS Code host architecture. Use **Install from VSIX…** or the installation guide’s `--force` command for a same-version build. Disable older preview extensions with a different ID.
+- Automatic Flash breakpoints require a supported programming algorithm. After an interrupted session, keep the original ELF for recovery on the next launch. Passive attach does not repair Flash.
+- ProbeX tracks owned Cortex-M FPB/DWT comparators and RISC-V triggers for recovery. Live SystemView capture requires target instrumentation. Task inspection needs matching symbols and a supported kernel layout.
 
-同版本体验包可用安装指南中的覆盖安装命令更新。异常退出后如需恢复 Flash 断点，请保留原 ELF。文件已替换且新镜像不覆盖旧断点时，无法保证恢复该处指令。本次只提供上述两个 x64 平台的安装包。
+## 简体中文
 
-### Release notes
+- **ProbeX 自有加速协议**　兼容固件批量处理断点，示波器按探针时钟记录采样时刻。
+- **无需 GDB**　内置 ProbeX 运行时和 Insight ELF/DWARF 引擎，支持 Cortex-M 和 RISC-V。沿用原生调用栈、Watch 和断点，联动源码与汇编。
+- **实时观测**　仅附加不自动停核、复位或下载。在支持的目标上查看内存、采样变量、使用 SEGGER RTT 和录制 SWO/ITM。
+- **RTOS 分析**　支持任务感知单步、SystemView 录制与回放、双游标区间统计，区分任务执行、就绪等待和中断抢占。
+- **可选 AI 协作**　把选定的停机现场或区间交给 VS Code 模型或 ACP 智能体分析。离线调试无需 AI 账号。
 
-Extension ID `probex-embedded.probex-debug`. Disable the previous local preview before installation. See the user guide for migration.
+### 安装与恢复
 
-First release for Windows x64 and Linux x64. The extension includes the ProbeX runtime and Insight ELF/DWARF engine.
-
-- Automatically launched secondary cores use per-core hardware breakpoints. Source stepping retains separate stores and control-flow boundaries on the same line.
-- Launch or attach from VS Code. Navigate between source and disassembly, use native breakpoints, inspect stack frames and evaluate Watch expressions.
-- Switch between supported Cortex-M cores in Call Stack and inspect faults with optional exception capture. Mixed is the default disassembly view.
-- Inspect CPU registers, SVD peripherals and independent memory windows. Record RTT, periodic samples and SystemView events on supported targets.
-- Inspect scheduling intervals and share selected context with a configured VS Code language model.
-
-- On a subsequent launch, the debugger uses matching ELF bytes to restore identifiable Flash traps. Keep the original ELF if the new image omits those addresses. Passive attach does not perform Flash repair.
-- Recovery tracks owned Cortex-M FPB and DWT comparators and RISC-V triggers. Compatible firmware returns DWT installation receipts.
-
-### 使用范围
-
-调试器支持目录中有对应访问路径的 Cortex-M 和 RISC-V 目标。下载、Flash 断点、运行中采样和多核调试取决于目标、探针固件和编程算法。RTOS 识别依赖符号和内核布局。实时事件需要目标固件输出 SystemView 数据。旧版 VS Code 缺少活动栈帧事件时，侧栏跟随能力受限。
+- 按 VS Code 的运行架构选择 VSIX。同版本可通过“从 VSIX 安装…”或安装指南中的 `--force` 命令覆盖安装。停用使用其他扩展 ID 的旧体验版。
+- Flash 软件断点依赖目标下载算法。异常退出后请保留原 ELF，供下一次下载调试恢复可确认的断点。仅附加不会修复 Flash。
+- 支持按会话归属恢复 Cortex-M FPB、DWT 和 RISC-V 触发器。实时 SystemView 采集要求固件输出事件，任务查看依赖匹配的符号和内核布局。

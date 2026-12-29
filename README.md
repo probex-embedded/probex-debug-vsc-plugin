@@ -2,39 +2,30 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Debug embedded C and C++ firmware natively in VS Code with ProbeX.**  
-Follow a breakpoint from source to disassembly, inspect CPU registers, SVD peripherals, memory, and RTOS state, and capture live oscilloscope waveforms, SEGGER RTT, SWO, and SystemView timelines. The ProbeX runtime and Insight ELF/DWARF engine ship with the extension—no external GDB server required.
+**See what happens between breakpoints.** ProbeX probes and the Insight debug engine bring live signals, RTOS scheduling and source-level debugging to VS Code for **Cortex-M and RISC-V**.
 
-**0.1.0** · **VS Code 1.85+** · **English & 简体中文** · **Linux x64 / Windows x64**
+- **ProbeX acceleration protocol** — Batch breakpoint operations and let the probe time each sample. Fewer host round trips, with waveform timestamps independent of editor refreshes.
+- **No GDB or GDB server** — The ProbeX runtime and Insight ELF/DWARF engine are built in. Keep your compiler, build system and native VS Code debug controls.
+- **Live observation** — Attach without automatically halting or resetting the target. Plot variables, compare memory and follow RTT logs while firmware runs.
+- **RTOS analysis** — See when tasks ran, how long they waited and where interrupts took over. Follow a stopped task into its call stack and source.
+- **AI collaboration** — Share a selected stop or timeline interval with a VS Code language model or an ACP agent. The model gets structured data alongside the summary you can read.
+
+**0.1.0** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
 
 > [User Guide](docs/USER_GUIDE.md) · [Marketplace Overview](MARKETPLACE.md) · [Changelog](CHANGELOG.md) · [Target Support & Portability](docs/portability/README.md) · [ACP Integration](docs/acp.md)
 
-![HPM5151 stopped at main.c line 75 with linked disassembly and RISC-V registers](docs/marketplace/breakpoint.png)
+![Source, disassembly, registers and memory at one stop](docs/marketplace/breakpoint.png)
 
----
+## From a signal to the code behind it
 
-## Highlights
+- **Capture** — Trigger on an edge, overlay a reference waveform, measure with cursors and export CSV or VCD. Use SEGGER RTT or record SWO/ITM traffic.
+- **Analyze** — Filter SystemView tasks and interrupts. Compare execution time, ready waits and preemptions within an interval. Task inspection supports FreeRTOS, RT-Thread, ThreadX and µC/OS-III.
+- **Locate** — Set a data watchpoint to find a writer. On supported targets, Flash software breakpoints take over when hardware slots fill up.
+- **Switch contexts** — Select a core and stack frame in Call Stack to follow Watch, registers and mixed source/disassembly. Inspect peripheral bitfields using SVD.
 
-- **Source-to-Instruction Debugging**  
-  Press **F9** to set breakpoints (hardware, conditional, hit-count, logpoints, function, data watchpoints, and automatic Flash software breakpoints when hardware slots fill up). View side-by-side **Mixed** source and disassembly, step by line (**F10** / **F11**) or by single instruction, and evaluate DWARF expressions in Watch and hover popups.
-- **Multi-Core SWD & Hardware Fault Catching**  
-  Attach to multiple Cortex-M cores on the same probe and switch contexts directly from VS Code's **Call Stack**. Enable `"catchFaults": true` on supported Cortex-M targets to catch HardFaults, inspect exception status registers, and jump to the faulting instruction.
-- **Non-Intrusive Attach & Reattach**  
-  Use **Attach to Running Target** to connect without flashing, resetting, or halting the CPU. Load ELF symbols on demand, read memory and RTT live on supported targets, and recover from USB disconnects with **Reattach to Last Target**.
-- **Built-In Live Instruments**  
-  - **CPU Registers & SVD Peripherals**: Compare changes between stops, inspect bitfields and enums, and load custom CMSIS-SVD files.
-  - **Multiple Memory Views**: Open independent memory editors with 8/16/32-bit integer and Float32 views, endianness toggle, baseline diffing, and binary/hex export.
-  - **Oscilloscope & Periodic Sampling**: Probe-timed multi-channel variable sampling with freeze, reference overlay, edge trigger, cursors, and CSV/VCD export.
-  - **SEGGER RTT, SWO & SystemView Timeline**: Live RTT consoles, passive SWO/ITM recording, and interactive `.svdat` timeline analysis with A/B interval measurements.
-  - **RTOS Awareness**: Inspect tasks/threads, saved stack frames, sync objects, and timers (FreeRTOS, RT-Thread, ThreadX, µC/OS-III).
-- **Local CMSIS-Pack & Init Scripts**  
-  Point `launch.json` at a local `.pack` / `.pdsc` file for memory maps, SVD, and FLM flash loaders, with optional `initScript` and `postResetScript` sequences—no Keil or external script runtime required.
-- **Optional AI Collaboration**  
-  Standard debugging works completely offline without any AI account. Optionally share selected stops, source snippets, or timeline intervals with VS Code language models (`#probeX`) or an external ACP agent (`probex.acpCommand`).
+![SystemView task and interrupt tracks with interval statistics](docs/marketplace/timeline.png)
 
-![Pinned Mixed view at sample_tick with PC and Step controls](docs/marketplace/toolbar.png)
-
----
+Capabilities depend on the target, probe firmware and programming algorithm. Live SystemView capture requires instrumentation. Review data and provider before sharing.
 
 ## Quick Start
 
@@ -42,6 +33,7 @@ Follow a breakpoint from source to disassembly, inspect CPU registers, SVD perip
    Install the VSIX matching your host platform via **Extensions → `...` → Install from VSIX…**.
    - **Windows**: Requires WinUSB driver for the probe.
    - **Linux**: Requires USB access permissions (e.g. `udev` rules) for the probe.
+   - **macOS** — Match the VS Code process architecture, Apple Silicon (arm64) or Intel (x64).
 2. **Connect & Open Project**  
    Connect your ProbeX probe to a powered target board, open your firmware project in VS Code, and trust the workspace.
 3. **Start Debugging**  

@@ -1,60 +1,45 @@
 # ProbeX Debug
 
-Debug Cortex-M and RISC-V firmware in VS Code. Set a breakpoint in C or C++, follow the matching instruction, and inspect the registers and memory behind it. The ProbeX runtime and Insight ELF/DWARF engine ship with the extension. No external GDB server is required.
+**See what happens between breakpoints.** ProbeX probes and the Insight debug engine bring live signals, RTOS scheduling and source-level debugging to VS Code for **Cortex-M and RISC-V**.
 
-**0.1.0** · Windows x64 and Linux x64 · VS Code 1.85+ · English and 简体中文
+- **ProbeX acceleration protocol** — Batch breakpoint operations and let the probe time each sample. Fewer host round trips, with waveform timestamps independent of editor refreshes.
+- **No GDB or GDB server** — The ProbeX runtime and Insight ELF/DWARF engine are built in. Keep your compiler, build system and native VS Code debug controls.
+- **Live observation** — Attach without automatically halting or resetting the target. Plot variables, compare memory and follow RTT logs while firmware runs.
+- **RTOS analysis** — See when tasks ran, how long they waited and where interrupts took over. Follow a stopped task into its call stack and source.
+- **AI collaboration** — Share a selected stop or timeline interval with a VS Code language model or an ACP agent. The model gets structured data alongside the summary you can read.
 
-## From a source line to a register
+![VS Code showing synchronized C source, RISC-V instructions, core registers and memory](docs/marketplace/breakpoint.png)
 
-Press **F9** to set a breakpoint and **F5** to continue. When the processor stops, compare the highlighted line with its disassembly. Select a frame in Call Stack to inspect locals and Watch expressions. Use **F10** to step over a call or **F11** to enter it.
+## From a signal to the code behind it
 
-![HPM5151 stopped at main.c line 75 with the matching instruction and RISC-V registers](docs/marketplace/breakpoint.png)
+- **Capture** — Trigger the oscilloscope on an edge, compare a reference trace or export CSV/VCD. Record SEGGER RTT and SWO/ITM output on supported hardware.
+- **Measure** — Record or replay SystemView events. Filter by task or interrupt and use two cursors to compare execution time, ready waits and preemptions.
+- **Investigate** — Ask “Which task waited longest in this interval?” or inspect the evidence yourself. AI is optional. Local debugging works offline.
 
-**Mixed** shows source lines alongside their instructions by default. Click **Follow** to pin the view while inspecting a function. Click **Pinned** to follow the program counter again. **Step** advances one instruction, even when the source line stays the same.
+![SystemView timeline with task and interrupt tracks, two cursors and interval statistics](docs/marketplace/timeline.png)
 
-![Pinned Mixed view at sample_tick with PC and Step controls](docs/marketplace/toolbar.png)
+## Stay in your VS Code workflow
 
-## Switch cores and locate faults
+- **Program or attach** — ELF load segments and the device memory map guide RAM and Flash downloads. Add board support with CMSIS-Pack, SVD files and initialization scripts.
+- **Break and step** — Use data watchpoints, task-aware stepping and automatic Flash software breakpoints when hardware slots fill up on supported targets.
+- **Switch cores** — Select a session in Call Stack. Follow its Watch values, registers and mixed source/disassembly view.
 
-Select a session in **Call Stack** to inspect its registers, Watch expressions and source. Here the M85 and M33 are stopped on the same board, with the M33 selected.
+![Two Cortex-M cores in Call Stack with Watch and disassembly following the selected core](docs/marketplace/multicore.png)
 
-![Titan Mini with the Cortex-M33 selected and both cores in Call Stack](docs/marketplace/multicore.png)
+## 中文速览
 
-Set `"catchFaults": true` in a supported Cortex-M launch configuration to inspect the exception and locate the faulting instruction when the saved frame and symbols are available.
+**断点告诉你程序停在哪，ProbeX 还能让你看到两次停机之间发生了什么。** 在 VS Code 中，ProbeX 探针、固件与 Insight 调试引擎协同工作，支持 Cortex-M 和 RISC-V。
 
-![Cortex-M85 fault details and the instruction at controller.c](docs/marketplace/hardfault.png)
+- **ProbeX 自有加速协议**　批量下发断点，减少主机与探针之间的往返。探针定时采样，波形时间轴依据实际采样时刻绘制。
+- **无需 GDB 或 GDB Server**　内置调试运行时和 ELF/DWARF 引擎。沿用现有编译工具链，以及 VS Code 原生断点、调用栈和 Watch。
+- **实时观测**　仅附加不自动停核或复位。运行中查看内存、周期采样、示波器波形和 RTT 日志。
+- **RTOS 分析**　录制或回放 SystemView，用双游标选取区间，分清任务执行、就绪等待与中断抢占。停机后可沿任务栈回到源码。
+- **AI 协作**　选中停机现场或时间区间，把可读摘要和结构化数据交给 VS Code 模型或 ACP 智能体。离线调试无需 AI 账号。
 
-## Inspect a running board
+## Compatibility
 
-Choose **Attach to Running Target** to connect without downloading firmware or automatically halting the processor. On targets that support live reads, request a memory range or inspect an RTT stream. If the connection drops, reconnect the same probe and choose **Reattach to Last Target**.
+**0.1.0** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
 
-![Reading 128 bytes of SRAM while the STM32F103ZET6 continues running](docs/marketplace/reattach.png)
-
-## Find out what happened between stops
-
-- Plot sampled variables in the oscilloscope and compare signals over time.
-- Open **Timeline** in the ProbeX panel to capture or replay SystemView events. Measure an interval with two cursors and inspect task switches and interrupts.
-- Inspect CPU registers and SVD peripheral fields separately. Open multiple memory views for independent comparisons.
-- Optionally share a selected interval or debug context with a configured VS Code language model. Review what you share with your model provider. Debugging works without an AI account.
-
-## Upgrading from a local preview
-
-Disable the older preview extension before installing `probex-embedded.probex-debug`. Keep your project configuration. If you relied on remembered connections, select the probe and ELF once in the new extension.
-
-## First session
-
-1. Connect a supported ProbeX probe to a powered target. Open your project in VS Code.
-2. Open the Command Palette and search for **ProbeX**. Select your probe, device and core.
-3. Choose **Attach to Running Target** to observe existing firmware, or **Program and Debug** to program the board. Select the matching ELF with debug information for source-level debugging.
-
-Windows requires WinUSB. Linux requires USB permissions. Your project supplies its own build toolchain. Flash programming, software breakpoints and live access depend on the device, firmware and available algorithms. RTOS inspection requires matching symbols. SystemView capture requires an instrumented application.
-
-## 中文快速入门
-
-连接探针和已供电的目标板，打开工程，按 **F1** 搜索 **ProbeX**，选择探针、设备和内核。
-
-- **仅附加到运行中的程序**不会自动停核或下载。可先连接，随后加载与固件一致的 ELF 查看符号。
-- **下载并调试**会写入目标。插件按 ELF 加载段和目标内存映射选择写入方式。按 **F9** 设置断点，**F5** 继续，**F10** 单步跳过，**F11** 单步进入。
-- 在左侧查看外设，在右侧对照核寄存器。从底部 ProbeX 面板打开内存、示波器、RTT 或时间线。界面语言可随时切换。
+Features vary by target, probe firmware and programming algorithm. Live SystemView capture requires instrumented firmware. Review selected data before sharing it with a model provider.
 
 [User guide / 使用手册](docs/USER_GUIDE.md) · [Release notes](CHANGELOG.md) · [BSD-3-Clause](LICENSE) · [Third-party notices](THIRD_PARTY.md)
