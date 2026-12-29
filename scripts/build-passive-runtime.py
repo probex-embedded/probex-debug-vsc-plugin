@@ -406,7 +406,9 @@ def patch_rv_guard(work):
             Err(SessionError::Core(ProberError::BreakpointSlotExhausted))) {""")
     path.write_text(src[:start] + part + src[end:])
     tests = engine / "scripted.rs"
-    tests.write_text(tests.read_text() + (ROOT / "scripts/rv-placement-test.rs").read_text())
+    rv_test = ROOT / "scripts/rv-placement-test.rs"
+    if rv_test.is_file():
+        tests.write_text(tests.read_text() + rv_test.read_text())
 
 
 def patch_rv_points(work):
@@ -511,6 +513,8 @@ def build(host, test, platform="linux-x64"):
                     str(ROOT / "scripts/flash-context.patch")], cwd=work, check=True)
     subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/flash-image.patch")], cwd=work, check=True)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
+                    str(ROOT / "scripts/owned-points.patch")], cwd=work, check=True)
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"), CARGO_PROFILE_DEV_DEBUG="0",
                CARGO_INCREMENTAL="0", RUSTFLAGS=f"--remap-path-prefix={work}=probex-host-tools")
     env.pop("PROBEX_BUNDLE_VERSION", None)

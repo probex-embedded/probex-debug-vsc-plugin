@@ -1,0 +1,93 @@
+--- a/crates/probex-cortex-points/src/lib.rs
++++ b/crates/probex-cortex-points/src/lib.rs
+@@ -408,12 +408,17 @@
+         Ok(())
+     }
+     fn restore(&mut self, wire: &mut dyn CortexWire) -> Result<(), String> {
+-        while let Some((&pc, _)) = self.tokens.first_key_value() {
+-            self.release(wire, pc)?;
++        // Remove by ownership token, even after an interrupted Flash edit.
++        // A failed slot stays tracked for detach. Never scan or reset the FPB.
++        let mut failures = Vec::new();
++        for pc in self.hardware() {
++            if let Err(error) = self.release(wire, pc) {
++                failures.push(format!("FPB {pc:#010x}: {error}"));
++            }
+         }
+         self.pending.clear();
+         if self.sectors.is_empty() {
+-            return Ok(());
++            return if failures.is_empty() { Ok(()) } else { Err(failures.join(", ")) };
+         }
+         let mut arm = self.arm(wire)?;
+         if !arm.halted()? {
+@@ -421,10 +426,13 @@
+         }
+         self.uncertain = true;
+         while let Some((&base, p)) = self.sectors.first_key_value() {
+-            p.execute(&mut arm, true)?;
++            if let Err(error) = p.execute(&mut arm, true) {
++                failures.push(error);
++                break;
++            }
+             self.sectors.remove(&base);
+         }
+-        Ok(())
++        if failures.is_empty() { Ok(()) } else { Err(failures.join(", ")) }
+     }
+ }
+ 
+--- a/crates/probex-mcp/src/tools/core_mem/breakpoints.rs
++++ b/crates/probex-mcp/src/tools/core_mem/breakpoints.rs
+@@ -66,6 +66,17 @@
+     let bp_kind = parse::opt_str(args, "kind").unwrap_or("hardware");
+     #[cfg(feature = "cortex-m-bundled")]
+     let adaptive = arm && bp_kind == "auto" && parse::opt_str(args, "device").is_some();
++    #[cfg(feature = "cortex-m-bundled")]
++    if action == "release_owned" {
++        if !arm_dp || !matches!(arch, TargetArch::ArmSwd)
++            || selected_ap != default_ap || ctx.client.is_daemon()
++        {
++            return Err(ToolError::invalid_params("Expected the owning SWD session and AP"));
++        }
++        ctx.client.cortex_flash_point(session_id, probex_runtime::FlashPointOp::ReleaseOwned(selected_ap))
++            .map_err(ToolError::from_client)?;
++        return Ok(json!({"released":true,"ap":selected_ap}));
++    }
+     #[cfg(feature = "cortex-m-bundled")]
+     if arm && matches!(action, "set_bp" | "clear_bp") && (bp_kind == "software" || adaptive) {
+         if !arm_dp
+--- a/crates/probex-mcp/src/tools/core_mem/schemas.rs
++++ b/crates/probex-mcp/src/tools/core_mem/schemas.rs
+@@ -225,7 +225,7 @@
+                     "session_id": { "type": "integer" },
+                     "action": {
+                         "type": "string",
+-                        "enum": ["list_bp", "set_bp", "clear_bp", "enable_bp", "disable_bp", "rv_hit", "rv_order", "edit_flash_bp", "flash_recovery", "execution_isolation", "set_wp", "clear_wp", "list_wp", "wp_caps"],
++                        "enum": ["list_bp", "set_bp", "clear_bp", "release_owned", "enable_bp", "disable_bp", "rv_hit", "rv_order", "edit_flash_bp", "flash_recovery", "execution_isolation", "set_wp", "clear_wp", "list_wp", "wp_caps"],
+                         "default": "list_bp"
+                     },
+                     "address": { "type": ["integer", "string"] },
+--- a/crates/probex-runtime/src/engine/cortex_point.rs
++++ b/crates/probex-runtime/src/engine/cortex_point.rs
+@@ -52,7 +52,7 @@
+     Set(u32, Box<dyn FlashPoint>),
+     Clear(u32),
+     ClearBank(u32, u32),
+-    ClearAll,
++    ReleaseOwned(u8),
+ }
+ fn failed(reason: String) -> SessionError {
+     SessionError::FlashFailed { reason }
+@@ -101,7 +101,10 @@
+                 self.flash_point.get_or_insert(p);
+                 (a, true)
+             }
+-            FlashPointOp::ClearAll => {
++            FlashPointOp::ReleaseOwned(ap) => {
++                if self.flash_point.as_ref().is_some_and(|p| p.ap() != ap) {
++                    return Err("Breakpoint owner belongs to another AP".into());
++                }
+                 self.restore_flash_point()?;
+                 return Ok(Vec::new());
+             }

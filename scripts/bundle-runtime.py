@@ -129,6 +129,9 @@ def inspect(exe):
     if windows and arch == "arm64" and not host_arm64:
         print("Windows ARM64 PE verified offline (skipping execution on non-ARM64 host)")
         return {"sha256": sha(binary), "needed": libraries, "arch": "arm64"}
+    if darwin and arch == "arm64" and not host_arm64:
+        print("macOS ARM64 Mach-O verified offline (skipping execution on x86_64 host)")
+        return {"sha256": sha(binary), "needed": libraries, "arch": "arm64"}
     # The only requests are a handshake and a tool inventory. Do not call
     # discovery, open a device or use a daemon, even when one is available.
     init = {"protocolVersion": "2025-06-18", "capabilities": {},
