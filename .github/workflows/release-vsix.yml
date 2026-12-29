@@ -34,10 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {platform: linux-x64, runner: ubuntu-24.04, build_runtime: false}
-          - {platform: win32-x64, runner: windows-2025, build_runtime: false}
-          - {platform: darwin-arm64, runner: macos-15, build_runtime: true, rust_target: aarch64-apple-darwin}
-          - {platform: darwin-x64, runner: macos-15-intel, build_runtime: true, rust_target: x86_64-apple-darwin}
+          - {platform: darwin-arm64, runner: macos-15-intel, build_runtime: true, rust_target: aarch64-apple-darwin}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     defaults:
