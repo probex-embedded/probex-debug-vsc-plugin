@@ -1,6 +1,6 @@
 {
   "version": "probex-mcp 0.2.1",
-  "sha256": "e8163999f2ba799f1a75696c77e89a0729831b86d377a95427254a699c0aef57",
+  "sha256": "543ff80669da81e2412419970f165ea9dfe7918dd2381cf8d1bef6a0a25eb9f2",
   "needed": [
     "advapi32.dll",
     "api-ms-win-core-synch-l1-2-0.dll",
@@ -14,7 +14,7 @@
     "winusb.dll",
     "ws2_32.dll"
   ],
-  "sourceSha256": "d30ae0a3fd6b57dc5f1242abeee042b79efb85d6fb480ff832443de76e3a1247",
+  "sourceSha256": "0ce5048352a7c88bc3810da841877e39d5068d82440abd834c2afd9fed680a6c",
   "target": "x86_64-pc-windows-gnu",
   "profile": "release",
   "embedded": {

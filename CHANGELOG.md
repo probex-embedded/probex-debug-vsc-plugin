@@ -12,6 +12,7 @@
 
 ### Inspect running firmware
 
+- **Flash readback.** On targets with a vendor Flash read API, ProbeX reads actual page contents when merging a partial download and restoring software breakpoints. This fixes programmed data appearing as `FF` and preserves neighboring data in the same sector.
 - **Probe-side transfers.** On compatible probes, APv2 uses block SRAM transfers and direct RTT reads and writes over SWD or JTAG. SWD targets using APSEL can receive live RTT and SystemView data in bursts and plot samples using probe timestamps. ProbeX selects these paths from the capabilities reported by the firmware.
 - **Live SystemView.** Open **ProbeX → Timeline → Live capture** to follow tasks and interrupts over RTT without choosing a file. Capture pauses at breakpoints and resumes on Continue. The rolling window holds up to 65,536 events. CSV exports the retained events. Choose **Record** before starting if you need the full session.
 - **Peripheral descriptions.** Expand a register in **Run and Debug → Peripherals** to see bit ranges and vendor descriptions in their original language. Browsing the SVD works offline and does not read the device.
@@ -32,6 +33,7 @@
 
 ### 在运行中观察程序
 
+- **Flash 读回修复。** 对提供厂商 Flash 读取接口的目标，局部下载和恢复软件断点时按页读取实际内容，修复已编程数据误显示为 `FF` 的问题，保留同一扇区内的其他数据。
 - **探针端加速。** 在支持的探针上，APv2 可通过 SWD 或 JTAG 批量读写 SRAM，由探针直接收发 RTT 数据。使用 APSEL 的 SWD 目标还可分批接收探针推送的 RTT 和 SystemView 数据，示波器按探针时间戳绘图。插件根据固件上报的能力自动选择传输方式。
 - **SystemView 实时时间线。** 打开 **ProbeX → 时间线 → 实时采集**，无需先选保存文件，即可通过 RTT 观察任务切换和中断。命中断点时暂停取数，继续运行后接续。滚动窗口最多保留 65,536 个事件，CSV 导出当前保留的数据。需要完整回放时，请从一开始选择**录制**。
 - **外设寄存器与位域。** 在**运行和调试 → 外设**中展开寄存器，直接查看位范围和厂商原文，过滤无意义的空说明。支持离线浏览 SVD，查看说明不会触发硬件读取。
