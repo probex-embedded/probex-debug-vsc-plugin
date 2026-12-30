@@ -1,0 +1,93 @@
+--- a/third_party/probex-backend/crates/probex-core/src/session/arm_batch.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/arm_batch.rs
+@@ -557,6 +557,21 @@
+     }
+ 
+     /// Discover DFP wire operations. Older ARM firmware returns `None`.
++    pub fn arm_apv2_paced(&mut self) -> Result<bool, ProberError> {
++        self.require_initialized()?;
++        let response = self.transport.exchange(TUNNEL_ARM, &[GET_DFP_CAPS, 2])?;
++        if let [GET_DFP_CAPS, status] = response.as_slice() {
++            if [FirmwareStatus::UnsupportedOpcode, FirmwareStatus::LengthMismatch,
++                FirmwareStatus::InvalidArgument].iter().any(|s| *s as u8 == *status) {
++                return Ok(false);
++            }
++        }
++        check_arm_basic(GET_DFP_CAPS, &response, 14, "APv2 timing capability query failed")?;
++        let body = &response[2..];
++        Ok(response[0] == GET_DFP_CAPS && body.len() == 12 && body[0] == 2
++            && body[2] & 0x80 != 0 && body[5] & 0x80 != 0)
++    }
++
+     pub fn arm_dfp_capabilities(&mut self) -> Result<Option<ArmDfpCapabilities>, ProberError> {
+         self.require_initialized()?;
+         if let Some(caps) = self.arm_dfp_caps {
+--- a/crates/probex-runtime/src/runtime_ext.rs
++++ b/crates/probex-runtime/src/runtime_ext.rs
+@@ -3977,6 +3977,7 @@
+ /// ADIv6 transactions use the complete MEM-AP address, never the APSEL stop ledger.
+ #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+ pub enum Apv2DebugRequest {
++    PacedSupported,
+     Rtt { control_addr: u32, channel: u8, limit: u16, down: Option<Vec<u8>> },
+     Registers(Vec<ArmCoreRegOp>),
+     Point(ArmNativeOp),
+@@ -3989,6 +3990,7 @@
+ }
+ #[derive(Debug, serde::Serialize, serde::Deserialize)]
+ pub enum Apv2DebugReply {
++    PacedSupported(bool),
+     Rtt(Option<probex_core::ArmRttReply>),
+     Registers(ArmCoreRegBatchResult),
+     Receipt(ArmNativeReceipt),
+--- a/crates/probex-runtime/src/engine/extensions.rs
++++ b/crates/probex-runtime/src/engine/extensions.rs
+@@ -654,6 +654,7 @@
+                                     .map(Reply::Sram)
+                             }
+                         }
++                        Request::PacedSupported => self.core_session.arm_apv2_paced().map(Reply::PacedSupported),
+                         Request::Registers(ops) => self
+                             .core_session
+                             .arm_apv2_registers_batch(clock_hz, base, &ops)
+--- a/crates/probex-mcp/src/tools/core_mem.rs
++++ b/crates/probex-mcp/src/tools/core_mem.rs
+@@ -108,7 +108,7 @@
+                 .arm_apv2_debug(session_id, clock_hz, base, request)
+                 .map_err(ToolError::from_client)?;
+             let result = match reply {
+-                Apv2DebugReply::Sram(_) | Apv2DebugReply::Rtt(_) => {
++                Apv2DebugReply::PacedSupported(_) | Apv2DebugReply::Sram(_) | Apv2DebugReply::Rtt(_) => {
+                     return Err(ToolError::invalid_params("Unexpected memory reply"))
+                 }
+                 Apv2DebugReply::Registers(batch) => {
+@@ -274,7 +274,14 @@
+         DebugTarget::Riscv { hart }
+     };
+     if arch != TargetArch::RawTap && matches!(action, "native_caps" | "operation_result") {
+-        let res = arm_native::control(ctx, session_id, target, action, args)?;
++        let mut res = arm_native::control(ctx, session_id, target, action, args)?;
++        if action == "native_caps" && matches!(arch, TargetArch::ArmSwd) {
++            if let Some(base) = super::arm_dap::port(ctx, session_id, ap)? {
++                let reply = ctx.client.arm_apv2_debug(session_id, clock_hz, base,
++                    probex_runtime::Apv2DebugRequest::PacedSupported).map_err(ToolError::from_client)?;
++                res["apv2_paced"] = json!(matches!(reply, probex_runtime::Apv2DebugReply::PacedSupported(true)));
++            }
++        }
+         return Ok(json!({"session_id":sid,"arch":arch,"result":res}));
+     }
+     if action == "capabilities" && arch != TargetArch::RawTap {
+--- a/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
+@@ -139,11 +139,6 @@
+                 .map_err(|_| ToolError::invalid_params("ARM sample_count must fit in u16"))?;
+             // Use the same verified DFP or catalog route as RTT and memory reads.
+             let base = crate::tools::arm_dap::port(ctx, session_id, ap)?;
+-            if base.is_some() && !matches!(clock_hz, 20_000_000 | 30_000_000) {
+-                return Err(ToolError::invalid_params(
+-                    "APv2 timed capture requires a 20 or 30 MHz SWD clock",
+-                ));
+-            }
+             let live = strict && base.is_none() && matches!(arch, TargetArch::ArmSwd)
+                 && parse::opt_bool(args, "live", false);
+             let dump = ctx

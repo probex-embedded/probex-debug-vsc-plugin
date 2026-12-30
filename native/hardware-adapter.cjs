@@ -876,12 +876,17 @@ class HardwareAdapter {
       try {
         if(immediate)return await this.acceptStop(hit,resume.stop_snapshot);
         const context=this.frame && this.board.returnContext;
-        const r=await this.board.control("wait_stop",{timeout_ms:this.live.window?10:55,...(context && {context})});
-        if(r.stopped)return await this.acceptStop(r.observation,r.stop_snapshot);
+        // A continuous producer owns the port until STOP. Armed points and
+        // stepping use bounded windows so that halt notifications still win.
+        if(!this.live.streamingScope){
+          const timeout_ms=Math.min(this.live.observeDelay??55,this.live.window?10:55);
+          const r=await this.board.control("wait_stop",{timeout_ms,...(context && {context})});
+          if(r.stopped)return await this.acceptStop(r.observation,r.stop_snapshot);
+        }
         if(!this.controlWaiting && await this.live.poll()) this.onChange(this,"instruments");
         this.schedule();
       } catch(e) {await this.recover(e)}
-    }),immediate?0:this.live.window?40:12);
+    }),immediate?0:this.live.window?this.live.observeDelay:Math.min(12,this.live.observeDelay??12));
   }
   setSignals(names) {
     return this.enqueue(()=>{

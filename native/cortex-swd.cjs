@@ -25,6 +25,7 @@ function apView(idr,csw,domain){
   const mask=viewMask(idr);
   return (domain==="non-secure"?csw|mask:csw&~mask)>>>0;
 }
+const {fpNames}=require("./cpu-registers.js").forMachine(40);
 const coreNames=[...Array.from({length:13},(_,i)=>"r"+i),"sp","lr","pc","xpsr","msp","psp","special"];
 // DCRSR selector 0x14 packs four logical registers into a single word.
 const packed={primask:[0,1],basepri:[8,255],faultmask:[16,1],control:[24,255]};
@@ -76,7 +77,7 @@ class CortexBoard extends TargetBoard {
     const s=session.opened;
     this.protocol.dpidr=t.dpidr=session.dpidr??session.idcode;
     this.protocol.clockMHz=s.clock_hz/1e6;
-    if(this.connection.apv2 && t.request==="launch")await this.routedCapabilities();
+    if(this.connection.apv2 && (t.request==="launch" || this.connection.transport==="swd"))await this.routedCapabilities();
     if(t.request==="attach")return;
     if(!this.download)throw pxText.error("目标核不支持该启动方式");
     return load.transfer(this);
@@ -228,9 +229,10 @@ class CortexBoard extends TargetBoard {
       const {special}=await this.coreBatch([{op:"read",name:"special"}]);
       value=((special&~(mask<<shift))|(value<<shift))>>>0;
       name="special";
-    }else if(!coreNames.includes(name))throw pxText.error("该位置不支持写入");
+    }else if(!coreNames.includes(name) && !(this.hasFpu && fpNames.includes(name)))throw pxText.error("该位置不支持写入");
     this.stopRegisters=undefined;
     await this.coreBatch([{op:"write",name,value}]);
+    this.registersChanged=true;
     if(name==="pc"){
       this.pendingHit=undefined;
       this.lastObservation=undefined;
@@ -251,6 +253,13 @@ class CortexBoard extends TargetBoard {
   // request the extended register banks. Capabilities belong to this AP.
   async capture(observation,values){
     if(this.autoPoints.size && this.autoPoints.size>this.fpb?.original.length)await this.commitFpb();
+    // A DCRSR write invalidates the probe's stop ID, even for an unchanged PC.
+    if(this.registersChanged){
+      observation=(await this.control("status")).observation;
+      if(observation.state!=="halted")throw Error(this.target.access+pxText(" 未暂停"));
+      this.registersChanged=false;
+      values=undefined;
+    }
     const scene=await super.capture(observation,values);
     const {isa}=this.target.plan;
     if(isa?.startsWith("Armv8") && this.connection.trustZone!==false && this.protocol.apView!=="disabled"){
@@ -280,8 +289,8 @@ class CortexBoard extends TargetBoard {
       try{
         this.mvfr0??=(await this.exact([0xe000ef40]))[0];
         if((this.mvfr0>>>4&15)===2){
-          const names=["fpscr",...Array.from({length:32},(_,i)=>"s"+i)];
-          const fp=await this.coreBatch(names.map(name=>({op:"read",name})));
+          const fp=await this.coreBatch(fpNames.map(name=>({op:"read",name})));
+          this.hasFpu=true;
           Object.assign(scene.registers,fp);
         }
       }catch(error){this.protocol.floatRegisterError=error.message}
@@ -292,6 +301,7 @@ class CortexBoard extends TargetBoard {
     if(!this.nativeCaps){
       const {result}=await this.client.call("core_control",{action:"native_caps"});
       this.nativeCaps=result;
+      this.target.apv2Paced=result.apv2_paced===true;
       this.protocol.maxWaitMs=result.max_wait_ms;
       this.onNativeCapabilities?.(result);
     }

@@ -28,6 +28,7 @@ const cortex={
     return [key==="xpsr"?"xPSR":key.toUpperCase(),value];
   })),
   context:target=>({arm:{armv8m:target.isa?.startsWith("Armv8")===true,trustZone:target.trustZone===true}}),
+  isSingle:CpuRegisters.forMachine(40).isSingle,
   machine:40, name:"Cortex-M", stackPointer:"sp",
   // Thumb bit belongs to entry/function pointers. Never clear it on data.
   codeAddress:value=>(value & ~1)>>>0,

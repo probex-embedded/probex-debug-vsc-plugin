@@ -7,10 +7,10 @@ var pxText=typeof module==="object" && module.exports?require("../prototype/i18n
 const CpuRegisters=(()=>{
   const {coreAliases,decodeMstatus,decodeMisa}=typeof module!=="undefined"?require("./insight-registers.js"):InsightRegisters;
   const numbered=(prefix,length)=>Array.from({length},(_,i)=>prefix+i);
-  function bank(abi,general,special,aliases,labels,details,extra=[]){
+  function bank(abi,general,special,aliases,labels,details,extra=[],fp=[]){
     const names=[...general,...special];
     const regular=new Set(general);
-    const known=new Set([...names,...extra]);
+    const known=new Set([...names,...extra,...fp]);
     const canonical=new Map(aliases.flatMap(([name,...other])=>other.map(alias=>[alias,name])));
     const aliasFor=new Map(aliases.map(([name,...other])=>[name,other]));
     const normalize=name=>canonical.get(name.toLowerCase())??name.toLowerCase();
@@ -28,7 +28,8 @@ const CpuRegisters=(()=>{
       },
       width:32,names,normalize,has:name=>known.has(name),alias:name=>aliasFor.get(name)?.[0]??"",
       aliases:name=>aliasFor.get(name)??[],
-      get groups(){return [["gpr","GPR"],[labels[0],pxText(labels[1])]]},group:name=>regular.has(name)?"gpr":labels[0],
+      get groups(){return [["gpr","GPR"],[labels[0],pxText(labels[1])],...(fp.length?[["fpu","FPU"]]:[])]},
+      group:name=>regular.has(name)?"gpr":fp.includes(name)?"fpu":labels[0],
       description(name){return Object.hasOwn(details,name)?pxText(details[name]):details.describe?.(aliasFor.get(name)?.[0]??"",name)??""}
     };
   }
@@ -46,6 +47,7 @@ const CpuRegisters=(()=>{
     },["mscratch","mhartid"]);
   // AAPCS32 section 6.1.1. Put the portable name in the grid. The alternative
   // names are searchable but do not assert the toolchain's use of r9/r11.
+  const fpNames=["fpscr",...numbered("s",32)];
   const arm=bank("AAPCS32",[...numbered("r",13),"sp","lr","pc"],[],[
     ["r0","a1"],["r1","a2"],["r2","a3"],["r3","a4"],
     ["r4","v1"],["r5","v2"],["r6","v3"],["r7","v4"],["r8","v5"],
@@ -63,8 +65,15 @@ const CpuRegisters=(()=>{
         if(name==="r12")return pxText("过程调用临时寄存器");
       }
     },["xpsr","msp","psp","primask","basepri","faultmask","control",
-      "dauthstatus","dscsr","fpscr",...numbered("s",32),
-      ...["msp","psp","msplim","psplim","control","primask","basepri","faultmask"].flatMap(k=>[k+"_s",k+"_ns"])]);
+      "dauthstatus","dscsr",
+      ...["msp","psp","msplim","psplim","control","primask","basepri","faultmask"].flatMap(k=>[k+"_s",k+"_ns"])],fpNames);
+  arm.fpNames=fpNames;
+  arm.isSingle=name=>name!=="fpscr" && fpNames.includes(name);
+  const fpBits=new DataView(new ArrayBuffer(4));
+  arm.floatValue=bits=>{
+    fpBits.setUint32(0,bits);
+    return fpBits.getFloat32(0);
+  };
   // The compact grid uses the numbered register first for every Arm row,
   // including SP/LR/PC, whose stored keys are the architectural names.
   arm.compactNames=name=>/^r\d+$/.test(name)?[name,arm.alias(name)]:[arm.alias(name),name];

@@ -105,7 +105,8 @@ async function assign(adapter,cmd,a){
   if(scope===2 || !scope && !local && !symbol && Object.hasOwn(s.scene.registers,key)){
     if(frame.level)throw unsupported();
     if(!Object.hasOwn(s.scene.registers,key))throw unsupported();
-    const data=encode(value,{size:4,type:value.startsWith("-")?"i32":"u32"});
+    const single=arch.isSingle?.(key) && !/^0[xb]/i.test(value);
+    const data=encode(value,{size:4,type:single?"f32":value.startsWith("-")?"i32":"u32"});
     await adapter.board.writeRegister(key,data.readUInt32LE());
     return ()=>({value:hex(s.scene.registers[key]),type:"uint32_t"});
   }

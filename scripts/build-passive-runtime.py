@@ -545,9 +545,13 @@ def build(host, test, platform="linux-x64"):
     subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/arm-apv2-block.patch")], cwd=work, check=True)
     subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
+                    str(ROOT / "scripts/apv2-paced.patch")], cwd=work, check=True)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/flash-session.patch")], cwd=work, check=True)
     subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/flash-progress.patch")], cwd=work, check=True)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
+                    str(ROOT / "scripts/scope-stream.patch")], cwd=work, check=True)
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"), CARGO_PROFILE_DEV_DEBUG="0",
                CARGO_INCREMENTAL="0", RUSTFLAGS=f"--remap-path-prefix={work}=probex-host-tools")
     env.pop("PROBEX_BUNDLE_VERSION", None)

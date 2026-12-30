@@ -81,8 +81,10 @@ function resolveDevice(config){
     connection.mode="arm_jtag";
     if(core.bypass!=null)connection.bypass_ir_bits=core.bypass;
   }
-  const clock=config.clockMHz??preferredClock(link,device.clockMHz)??device.clockMHz;
-  if(!Number.isSafeInteger(clock*1e6) || clock<=0 || caps && !link.clocks.includes(clock))throw Error(pxText("当前接口不支持该时钟"));
+  // A saved clock is a ceiling. Never silently increase the link speed.
+  const requested=config.clockMHz??device.clockMHz;
+  const clock=caps?preferredClock(link,requested):requested;
+  if(!Number.isSafeInteger(requested*1e6) || requested<=0 || config.clockMHz!=null && clock>requested)throw Error(pxText("当前接口不支持该时钟"));
   return {
     id:device.chip.toLowerCase(),board:device.board,part:device.part,core:device.chip,
     access:core.access??core.label,coreId:core.id,isa:core.isa,rv:arch.machine===243,decoder:arch.decoder(core.isa),

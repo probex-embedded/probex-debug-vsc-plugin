@@ -97,7 +97,11 @@ window.registerTools=(()=>{
       </header>
       <div class="pxi-scroll" id="regRows"></div></section>`;
   }
-  function fmt(n){
+  function fmt(n,name){
+    if(radix==="DEC" && registerBank().isSingle?.(name)){
+      const value=registerBank().floatValue(n);
+      return Object.is(value,-0)?"-0":String(value);
+    }
     return radix==="BIN"?bits(n):radix==="DEC"?String(n):hex(n);
   }
   function flags(values,old){
@@ -110,11 +114,11 @@ window.registerTools=(()=>{
     const {name,alias,label,n,old,desc,fields,changed}=entry;
     const pair=alias && compact() && registerBank().compactNames?.(name);
     const comparison=compare&&prior;
-    const quote=pxText("寄存器 #{0} · {1} = {2} ({3}){4}",c.stop,label,hex(n),n,changed?" · #"+prior.stop+" "+hex(old):"");
+    const quote=pxText("寄存器 #{0} · {1} = {2} ({3}){4}",c.stop,label,hex(n),registerBank().isSingle?.(name)?registerBank().floatValue(n):n,changed?" · #"+prior.stop+" "+hex(old):"");
     const diff=changed?`<span>${pxText("变化位 XOR {0}",hex(BigInt(hex(n))^BigInt(hex(old))))}</span>`:"";
     const open=expanded.has(name);
     const actions=sidebar?"":`<div class="li-actions">
-        <button class="tool" data-action="reg-copy" data-value="${esc(fmt(n))}" aria-label="${pxText("复制当前值")}" title="${pxText("复制当前值")}">${icon("Copy",14)}</button>
+        <button class="tool" data-action="reg-copy" data-value="${esc(fmt(n,name))}" aria-label="${pxText("复制当前值")}" title="${pxText("复制当前值")}">${icon("Copy",14)}</button>
         <button class="tool" data-action="cite" data-value="${esc(quote)}" title="${pxText("加入调试记录")}" aria-label="${pxText("将 {0} 加入调试记录",esc(name))}">${icon("Pin",14)}</button>
       </div>`;
     const decoded=!sidebar && fields?`<div class="csr-fields">${flags(fields,CpuRegisters.annotations(prior?.csr,name))}</div>`:"";
@@ -125,8 +129,8 @@ window.registerTools=(()=>{
     const item=`<div class="pxi-record reg-item${name==="pc"?" reg-pc":""}${changed?" reg-changed":""}">
       <button class="pxi-grid" data-register="${esc(name)}" ${state} title="${esc(quote+" · "+info+hint)}">
         <span class="reg-label">${sidebar?`<span class="reg-pin" data-pin title="${pxText("固定或取消固定寄存器")}">${fixed?"★":"☆"}</span>`:icon("ChevronRight",12)}<span class="reg-name${alias?" has-alias":""}${pair?" numbered":""}">${esc(pair?.[0]??name)}${alias?` <em>${esc(pair?.[1]??alias)}</em>`:""}</span>${name==="pc"&&sidebar&&compact()&&!comparison&&c.location?`<span class="reg-location">${esc(c.location)}</span>`:""}</span>
-        <b class="${changed?"pxi-delta":""}">${esc(fmt(n))}</b>
-        ${comparison?`<span class="reg-old">${old===undefined?"—":esc(fmt(old))}</span>`:""}
+        <b class="${changed?"pxi-delta":""}">${esc(fmt(n,name))}</b>
+        ${comparison?`<span class="reg-old">${old===undefined?"—":esc(fmt(old,name))}</span>`:""}
         <span class="reg-desc" title="${esc(info)}">${esc(info)}</span>
       </button>
       ${compact()||sidebar?"":actions}
@@ -161,7 +165,7 @@ window.registerTools=(()=>{
         if(explicit){
           if(bank.normalize(query)!==bank.normalize(name))continue;
         }else if(bank.has(bank.normalize(query))?bank.normalize(query)!==name:
-          ![label,desc,decoded,hex(n),n,hex(old),old,fmt(n)].join(" ").toLowerCase().includes(query))continue;
+          ![label,desc,decoded,hex(n),n,hex(old),old,fmt(n,name)].join(" ").toLowerCase().includes(query))continue;
       }
       entries.push({name,alias,label,n,old,changed,fields,desc,group});
     }

@@ -190,9 +190,15 @@ function ratePlan(target,regions) {
   let periods=rates.periods;
   if(connection?.apv2){
     const region=regions[0],words=region.length/4;
-    const tick=clock===20?6:clock===30?5:0;
-    periods=connection.transport==="swd" && tick && regions.length===1 && (region.address&15)+region.length<=16
-      ?periods.filter(us=>us%words===0 && us/words>=tick):[];
+    const hz=activeTransport.clockHz;
+    // Same compact window and negotiated foreground budget as Insight pacedApv2.
+    periods=connection.transport==="swd" && regions.length===1 && (region.address&15)+region.length<=16
+      ?periods.filter(us=>{
+        if(us%words)return false;
+        const tick=us/words;
+        if(clock===20 && tick>=6 || clock===30 && tick>=5)return true;
+        return target.apv2Paced===true && tick>=20 && (64e6+2*hz)*100<=hz*tick*65;
+      }):[];
   }
   return {rates:periods.map(p=>1e6/p),
     perFrame:Object.fromEntries(periods.map(p=>[1e6/p,scopeFrameSamples(rates,p)])),

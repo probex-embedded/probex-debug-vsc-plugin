@@ -94,4 +94,28 @@ function waveform(result,window,id,variables) {
     command:result.arch==="arm_swd" || result.arch==="arm_jtag"?"0x0F":"0x2D",
     ...(hit!=null && {trigger:{...trigger,sample:hit,t_us:rows[hit][0]}})};
 }
-module.exports={requestWindow,scopeSettings,waveform,crossings,statistics};
+// The transport validates sequence and deadlines before releasing a block.
+// Split at display boundaries only, carrying partial windows across USB frames.
+function* streamWindows(block,window){
+  const {bytes,count}=window,stride=8+bytes,size=count*stride;
+  if(block.started)delete window.tail;
+  const raw=Buffer.from(block.scope_data,"base64"),hz=block.probe_cpu_hz;
+  if(raw.length!==block.captured_sets*stride || raw.length && !(hz>0))
+    throw pxText.error("采样时序或通道数据不完整");
+  const data=window.tail?.length?Buffer.concat([window.tail,raw]):raw;
+  window.tail=data.subarray(data.length-data.length%size);
+  for(let start=0;start+size<=data.length;start+=size){
+    const origin=data.readBigUInt64LE(start);
+    const samples=[];
+    for(let index=0,offset=start;index<count;index++,offset+=stride){
+      const tick=data.readBigUInt64LE(offset);
+      const words=[];
+      for(let i=0;i<bytes;i+=4)words.push(data.readUInt32LE(offset+8+i));
+      samples.push({index,cycles:Number(tick),t_us:Number(tick-origin)*1e6/hz,values:[words]});
+    }
+    const duration=samples.at(-1).t_us;
+    yield {arch:block.arch,strict:true,captured_sets:count,probe_cpu_hz:hz,late_frames:0,
+      achieved_hz:(count-1)*1e6/duration,elapsed_ms:duration/1000,samples};
+  }
+}
+module.exports={streamWindows,requestWindow,scopeSettings,waveform,crossings,statistics};

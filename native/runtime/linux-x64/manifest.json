@@ -1,9 +1,9 @@
 {
   "version": "probex-mcp 0.2.1",
-  "sha256": "d273bd5db16e75255af752ff3b16a40d494fb1671b286babbff29f695e06208b",
+  "sha256": "8e56f921d59cf9ebbc900c8449d79feaf0aa0f08d4e9aea78358d649efac73df",
   "needed": [],
   "static": true,
-  "sourceSha256": "415a5095b141aae561676f3241e89e9a085e2fa899c7d223df3db11773c7f975",
+  "sourceSha256": "00328c5d76b2003469c6ec4140e4cc44edfc56dac52bc489669c4d3e86fe8f38",
   "target": "x86_64-unknown-linux-musl",
   "profile": "release",
   "embedded": {

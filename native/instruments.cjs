@@ -7,13 +7,19 @@ const {TextDecoder}=require("node:util");
 const {hex}=require("../prototype/session.js");
 
 const {ramBus,sampleLayout,channelPlan}=require("./signals.cjs");
-const {waveform,requestWindow}=require("./acquisition.cjs");
+const {waveform,requestWindow,streamWindows}=require("./acquisition.cjs");
 const {coherence,memoryAccess,probeAddress}=require("./memory-map.cjs");
 const {PeripheralBank}=require("./peripherals.cjs");
 const {kernelFor,readTasks}=require("./rtos.cjs");
 const {configureWatch,observe,watchIntervals}=require("./live-watch.cjs");
 
 const {controlBlock,terminals,choose,peek,binaryName}=require("./rtt.cjs");
+
+// Keep the original phase. Skip missed releases instead of polling in a burst.
+function deadline(previous,interval){
+  const now=Date.now();
+  return previous==null?now+interval:previous+Math.max(1,Math.floor((now-previous)/interval)+1)*interval;
+}
 
 class Instruments {
   constructor(adapter) {
@@ -126,14 +132,23 @@ class Instruments {
   }
 
   get observing(){return !!(this.pages.size || this.window || this.data.watch.active || this.data.rtt.streaming)}
+  get streamingScope(){
+    const a=this.adapter;
+    return this.window?.continuous && this.target.apv2Paced && this.target.connection.transport==="swd" &&
+      !a.frame && !a.board.points?.size && !a.dataPoints?.active?.size && !this.stopTrace &&
+      !this.pages.size && !this.data.watch.active && !this.explicitRtt && !(a.board.link?.ports?.size>1);
+  }
   get observeDelay(){
+    // The producer runs independently. Background terminal deadlines must
+    // not spin the UI while the probe owns the SWD port.
+    if(this.streamingScope)return 20;
     const at=Date.now();
     const delays=[];
     for(const page of this.pages.values())delays.push(page.next-at);
-    if(this.window)delays.push(40);
+    if(this.window)delays.push(1);
     if(this.data.watch.active)delays.push((this.nextWatch??at)-at);
     if(this.data.rtt.streaming)delays.push((this.nextRtt??at)-at);
-    return Math.max(10,Math.min(...delays,2000));
+    return Math.max(1,Math.min(...delays,2000));
   }
   // Captured once, at the producer. A later view refresh or ELF change
   // must not give an old reading a new identity.
@@ -158,6 +173,11 @@ class Instruments {
     data.stream=false;
     data.busy=false;
     data.armed=null;
+    if(this.window?.producer){
+      // Queue STOP on the same port; the runtime drains the terminal receipt.
+      this.board.client.call("periodic_dump",{regions:this.window.regions,scope_stop:true})
+        .catch(e=>{if(this.current())Object.assign(data,pxText.field("error",e.diagnostic??e.message))});
+    }
     this.window=this.pendingSample=null;
     if(snapshot.ramBytes && (!data.memory || data.memory.address===data.ram && data.memory.bytes.length===snapshot.ramBytes.length)){
       const access=memoryAccess(this.target,data.ram,snapshot.ramBytes.length,true);
@@ -355,15 +375,32 @@ class Instruments {
   }
 
   async acquire(window) {
-    const {protocol,sampleVariables}=this.data;
     const {rate,count,regions}=window;
+    const stream=!!this.streamingScope;
+    window.producer=stream;
     const res=await this.board.client.call("periodic_dump",{
       regions,sample_count:count,period_us:1e6/rate,
-      samples_per_frame:Math.min(this.data.sampling?.perFrame?.[rate]??0,count),
+      ...(stream && {scope_stream:true}),
+      // Let STRICT_DUMP choose a frame that fits its negotiated payload and ring.
+      samples_per_frame:this.target.connection?.apv2?0:Math.min(this.data.sampling?.perFrame?.[rate]??0,count),
       preview_limit:count,strict:true,decode:"u32_le",
       ...(this.target.connection?.transport==="swd" && !this.target.connection.apv2 && {live:true})
     });
     if(this.window!==window || !this.current()) return false;
+    if(stream){
+      let changed=false;
+      for(const batch of streamWindows(res,window)){
+        if(this.window!==window || !this.current())break;
+        await this.publishWindow(window,batch);
+        changed=true;
+      }
+      return changed;
+    }
+    return this.publishWindow(window,res);
+  }
+
+  async publishWindow(window,res){
+    const {protocol,sampleVariables}=this.data;
     const frame=waveform(res,window,protocol.captures+1,sampleVariables);
     protocol.captures++;
     protocol.samples+=res.captured_sets;
@@ -397,8 +434,7 @@ class Instruments {
       try {changed=await this.acquire(window)}
       catch(e) {
         if(!this.current() || window!==this.window) return false;
-        this.recorder?.stop();
-        this.window=null;
+        this.stopSample();
         if(before)this.data.capture={...before,valid:false};
         const timing=/invalid or late .*capture frame|missed its deadline/.test(e.message);
         const next=timing && this.data.sampling?.rates.filter(v=>v<window.rate).at(-1);
@@ -408,12 +444,13 @@ class Instruments {
           samplingError:timing?{rate:window.rate,detail:e.message,next}:null});
         changed=true;
       }
-      if(!changed || !this.current()) return false;
+      if(!this.current())return false;
+      if(this.streamingScope)return changed;
     }
     const {watch}=this.data;
     if(this.adapter.controlWaiting)return changed;
     if(watch.active && Date.now()>=(this.nextWatch??0)){
-      this.nextWatch=Date.now()+watch.interval;
+      this.nextWatch=deadline(this.nextWatch,watch.interval);
       try {
         const frame=before!==this.data.capture && this.data.capture?.valid?this.data.capture:null;
         const result=await observe(this.board,this.target,watch,frame);
@@ -437,7 +474,7 @@ class Instruments {
       if(this.pages.get(view)!==page || !this.current())continue;
       view.memory=row.memory;
       if(error)this.stopPage(view);
-      else page.next=Date.now()+page.interval;
+      else page.next=deadline(page.next,page.interval);
       if(page.notify)page.notify(error);
       else if(error){Object.assign(this.data,pxText.field("error",error.diagnostic??error.message));changed=true}
       else if(!changed)this.adapter.onChange?.(this.adapter,"memory");
@@ -573,12 +610,13 @@ class Instruments {
           if(!["running","attached"].includes(a.session.phase))throw pxText.error("处理器运行后可连续接收");
           await this.readRtt();
           if(this.current() && d.rtt.ready && d.rtt.up){
+            this.explicitRtt=true;
             d.rtt.streaming=true;
             this.nextRtt=Date.now()+85;
           }
           break;
         }
-        case "stopRtt":d.rtt.streaming=false;break;
+        case "stopRtt":this.explicitRtt=false;d.rtt.streaming=false;break;
         case "clearRtt":Object.assign(d.rtt,{entries:[],retained:0,trimmed:false});break;
         default: return;
       }
