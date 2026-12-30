@@ -235,6 +235,11 @@ exports.activate = function activate(context) {
       const other=liveSessions().find(e=>e.adapter.ready);
       if(other)return focusSession(other);
     }
+    if(kind==="memory"){
+      if(adapter.ready)views.send("tools",{type:"memoryPage",generation:s.generation,identity:s.identity,
+        memory:adapter.live.data.memory,memoryInterval:adapter.live.data.memoryInterval});
+      return;
+    }
     if(kind==="watch"){
       if(adapter.ready)views.broadcast({type:"watch",watch:adapter.live.data.watch,protocol:adapter.board.protocol,generation:s.generation,identity:s.identity});
       return;
@@ -354,7 +359,7 @@ exports.activate = function activate(context) {
     if(!activeHardware())return;
     const adapter=current,t=adapter.target;
     const {sampleCandidates}=t.image.bindingInfo;
-    if(!sampleCandidates.length)return win.showInformationMessage(pxText("ELF 中未找到适合采样的 RAM 标量。"));
+    if(tab!=="watch" && !symbol && !sampleCandidates.length)return win.showInformationMessage(pxText("ELF 中未找到适合采样的 RAM 标量。"));
     const watch=tab==="watch",limit=watch?MAX_WATCHES:MAX_CHANNELS;
     const names=(watch?adapter.live.data.watch.variables:t.sampleVariables).map(v=>v.name);
     const selected=symbol && (t.image.bindingInfo.resolve?.(symbol)??sampleCandidates.find(v=>v.name===symbol));
@@ -373,7 +378,7 @@ exports.activate = function activate(context) {
       next=await selectNames(win,t,names,watch?pxText("实时变量"):pxText("示波器通道"),limit,watch);
       if(!next)return;
     }
-    if(current!==adapter || !activeHardware())return;
+    if(current!==adapter || adapter.target!==t || !activeHardware())return;
     const changed=await (watch?adapter.setWatches(next):adapter.setSignals(next));
     if(current!==adapter || !activeHardware())return;
     if(changed && debugSession.configuration.remember!==false){
@@ -421,21 +426,28 @@ exports.activate = function activate(context) {
       if(!valid())return;
       if(msg.type==="copy" || msg.type==="evidence")return receive("tools",msg);
       if(msg.generation!==t.generation)return;
+      if(msg.type==="watchAddress")return receive("tools",msg);
       if(msg.type==="memorySymbols")return post({...msg,entries:[...t.image.addressSymbols]});
       if(msg.type==="exportMemory" && view.memory?.time===msg.time)
         return require("./native/exports.cjs").exportMemory(vscode,t,view.memory);
-      if(msg.type==="memoryExpression" || msg.type==="readRam")return a.enqueue(async()=>{
+      if(msg.type==="memoryExpression" || msg.type==="readRam" || msg.type==="stopRam")return a.enqueue(async()=>{
         if(!valid())return;
         if(msg.type==="memoryExpression"){
           const location=await resolveLocation(a,msg.expression);
           if(valid())return post({type:"selectSymbol",...location});
         }else{
-          try{await a.live.memory(msg.address,msg.length,view);view.identity=a.session.identity}
-          finally{update()}
+          try{
+            await a.live.readPage(msg,view,refresh);
+            if(view.memoryInterval && a.session.phase==="attached")a.observeWindow();
+          }finally{refresh()}
         }
       });
     });
-    const valid=()=>a===current && a.ready && a.target===t && workspace.isTrusted;
+    const valid=()=>memoryEditors.has(update) && a===current && a.ready && a.target===t && workspace.isTrusted;
+    function refresh(error){
+      if(valid())post({type:"memoryPage",memory:view.memory,memoryInterval:view.memoryInterval,
+        generation:t.generation,identity:a.session.identity,error:error?.message});
+    }
     const post=data=>panel.webview.postMessage(data);
     function update(){
       if(!valid()){panel.dispose();return}
@@ -444,9 +456,9 @@ exports.activate = function activate(context) {
         view.memory.valid=false;
       view.identity=s.identity;
       post({type:"state",memoryEditor:true,target:t.summary,scene:s.scene,identity:s.identity,
-        instruments:{ram:t.ram,memory:view.memory},reason:s.reason,owner:s.owner,snapshot:snapshot(a,false),log:[]});
+        instruments:{ram:t.ram,memory:view.memory,memoryInterval:view.memoryInterval},reason:s.reason,owner:s.owner,snapshot:snapshot(a,false),log:[]});
     }
-    panel.onDidDispose(()=>memoryEditors.delete(update));
+    panel.onDidDispose(()=>{memoryEditors.delete(update);a.live.stopPage(view)});
   });
 
   const svdKey=t=>"probex.svd."+JSON.stringify([storedBoard(t),t.coreId]);
@@ -560,6 +572,13 @@ exports.activate = function activate(context) {
         return;
       }
       if(type==="memorySymbols")return views.send("tools",{type,generation:t.generation,entries:[...t.image.addressSymbols]});
+      if(type==="watchAddress" && activeHardware() && t===current.target){
+        if(!Number.isSafeInteger(address) || address<0 || address>0xffffffff ||
+           !["u8","u16","u32","f32"].includes(message.format))return;
+        const name="0x"+address.toString(16).padStart(8,"0")+":"+message.format;
+        if(!t.image.bindingInfo.resolve?.(name))throw pxText.error("采样变量不在当前核的 RAM 范围");
+        return chooseSignals(name,"watch");
+      }
       if(type==="chooseWatch")return chooseSignals(undefined,"watch");
       if(type==="plotWatch")return chooseSignals(message.name);
       if(type==="viewWatch")return viewMemory(message.name);
@@ -632,7 +651,7 @@ exports.activate = function activate(context) {
       }
       return;
     }
-    if(t.hardware && ["readRam","readTasks","sendRtt","readRtt","startRtt","stopRtt","peekRtt","clearRtt","sample","stopSample","citeWindow","watchOnce","watchStart","watchStop","watchReset"].includes(type))
+    if(t.hardware && ["readRam","stopRam","readTasks","sendRtt","readRtt","startRtt","stopRtt","peekRtt","clearRtt","sample","stopSample","citeWindow","watchOnce","watchStart","watchStop","watchReset"].includes(type))
       return current.instrument(message);
     if(type==="open") {
       const row=t.image.instructions.find(i=>(i.file===message.file || (!t.local && i.file?.endsWith("/"+message.file))) && i.line===message.line);

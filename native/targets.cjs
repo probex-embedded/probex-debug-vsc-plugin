@@ -15,7 +15,7 @@ const {mappedSymbols,initialRamWindow}=require("./memory-map.cjs");
 const {planFirmware,boards} = require("./plan.cjs");
 const {hardwareBoards,clockOptions,resolveDevice}=require("./devices.cjs");
 const {parseElfBinary} = require("../prototype/decoder.js");
-const {typedCatalog,selectSignals}=require("./signals.cjs");
+const {typedCatalog,selectSignals,addressSignal}=require("./signals.cjs");
 const clocks=id=>{
   const board=boards.find(b=>b.chip.toLowerCase()===id);
   return board?clockOptions(board):profiles[id]?.rv?[10,5,2]:[30,25,10,5];
@@ -227,6 +227,8 @@ function buildHardwareTarget(config, folder, generation, prepared) {
   if(!config.elfPath && config.request==="launch")throw pxText.error("请选择与开发板对应的 ELF 文件");
   const image=prepared??(config.elfPath?hardwareImage(config.elfPath,device.board,device.coreId,config.request):addressSpace(device));
   const {plan,elfPath,bindingInfo:info}=image;
+  if(!info.resolve)Object.defineProperty(info,"resolve",{configurable:true,
+    value:name=>info.sampleCandidates?.find(v=>v.name===name)??addressSignal(image,name)});
   if(plan.isa?.startsWith("Armv8") &&
       ["secure","non-secure","disabled"].includes(config.debugDomain))plan.debugDomain=config.debugDomain;
   const t=buildTarget(config,null,generation,image,device);

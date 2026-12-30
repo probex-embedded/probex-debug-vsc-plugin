@@ -158,7 +158,36 @@ async function connect(vscode,context){
     return state;
   }
   const configured=new Map();
-  let detected=false;
+  // Explorer 0.1.1 completes its initial tool scan after publishing the
+  // workspace. Only then are its resolved tools and dependency check final.
+  // Reuse that check, even for an already configured build or without Cortex-Debug.
+  async function syncEnvironment(){
+    await api.ready;
+    const state=api.getState();
+    if(!api.execute || !state.workspace?.path || state.busy || state.environment?.status!=="missing" ||
+        !vscode.workspace.isTrusted || !vscode.extensions.getExtension("ms-vscode.cmake-tools"))return;
+    const folder=vscode.workspace.getWorkspaceFolder(vscode.Uri.file(state.workspace.path));
+    if(!folder)return;
+    const cmake=vscode.workspace.getConfiguration("cmake",folder.uri);
+    const configuredTools={...cmake.get("environment",{}),...cmake.get("configureEnvironment",{})};
+    const tools={...state.environment.values};
+    tools.CMAKE ||= configuredTools.CMAKE || cmake.get("cmakePath") || "cmake";
+    const compiler=state.selection?.toolchain || tools.GNURISCV_TOOLCHAIN_PATH;
+    if(!compiler || typeof tools.CMAKE!=="string")return;
+    // A new VS Code profile can see multiple packages even after the workspace
+    // has saved absolute paths. Reuse only a complete, matching tool selection.
+    if(/[\\/]/.test(tools.CMAKE) && !["CMAKE","NINJA","PYTHON3","OPENOCD"].every(key=>
+      tools[key] && path.isAbsolute(tools[key]) && tools[key]===configuredTools[key]))return;
+    const values=await localTools(tools);
+    if(!values)return;
+    const current=api.getState();
+    if(current.workspace?.path!==state.workspace.path || current.busy ||
+        current.environment?.status!=="missing" || current.selection?.toolchain!==state.selection?.toolchain)return;
+    values.GNURISCV_TOOLCHAIN_PATH=compiler;
+    if(state.toolchainVariant)values.HPM_SDK_TOOLCHAIN_VARIANT=state.toolchainVariant;
+    await api.execute("detectEnvironment",{notify:false,values,changedFields:Object.keys(values)});
+  }
+  const environment=syncEnvironment().catch(e=>console.warn("ProbeX SDK environment:",e.message));
   function ownsLaunch(folder){
     const launch=vscode.workspace.getConfiguration("launch",folder.uri);
     const configs=launch.get("configurations",[]);
@@ -170,23 +199,9 @@ async function connect(vscode,context){
   }
   return {id:"hpm-sdk",name:"HPM SDK Explorer",getProject,onDidChange,ownsLaunch,
     async build(p,signal){
-      let state=snapshot();
-      const tools=vscode.extensions.getExtension("ms-vscode.cmake-tools");
-      // Explorer's detection may offer to install its own dependencies. Leave
-      // that decision to Explorer and never install a second debugger here.
-      if(!detected && !state.configured && state.environment?.status==="missing" &&
-          api.execute && tools && vscode.extensions.getExtension("marus25.cortex-debug")){
-        detected=true;
-        const values=await localTools(state.environment.values??{});
-        if(values && p.toolchain){
-          values.GNURISCV_TOOLCHAIN_PATH=p.toolchain;
-          if(p.variant)values.HPM_SDK_TOOLCHAIN_VARIANT=p.variant;
-          signal?.throwIfAborted();
-          await api.execute("detectEnvironment",{notify:false,values,changedFields:Object.keys(values)});
-        }
-        state=snapshot();
-        if(!isDeepStrictEqual(selection(state),p))throw text.error("当前工程已切换，请重新启动调试");
-      }
+      await environment;
+      const state=snapshot();
+      if(!isDeepStrictEqual(selection(state),p))throw text.error("当前工程已切换，请重新启动调试");
       // Explorer does not expose cancellation for its build command. Run
       // only tasks owned by ProbeX, reusing Explorer's tree when configured.
       signal?.throwIfAborted();

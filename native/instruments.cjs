@@ -19,6 +19,7 @@ class Instruments {
   constructor(adapter) {
     this.adapter=adapter;
     this.board=adapter.board;
+    this.pages=new Map();
     this.decoders=new Map();
     this.unsent=new Map();
     this.txToken=0;
@@ -124,10 +125,11 @@ class Instruments {
     }
   }
 
-  get observing(){return !!(this.window || this.data.watch.active || this.data.rtt.streaming)}
+  get observing(){return !!(this.pages.size || this.window || this.data.watch.active || this.data.rtt.streaming)}
   get observeDelay(){
     const at=Date.now();
     const delays=[];
+    for(const page of this.pages.values())delays.push(page.next-at);
     if(this.window)delays.push(40);
     if(this.data.watch.active)delays.push((this.nextWatch??at)-at);
     if(this.data.rtt.streaming)delays.push((this.nextRtt??at)-at);
@@ -142,6 +144,7 @@ class Instruments {
       stop_identity:s.phase==="paused"?s.identity:undefined};
   }
   stop(snapshot={}) {
+    for(const view of this.pages.keys())this.stopPage(view);
     this.data.watch.active=false;
     for(const view of [this.data.watch,this.data.memory,this.data.rtos]){
       if(view && view.stop_identity!==this.adapter.session.identity)view.valid=false;
@@ -172,6 +175,31 @@ class Instruments {
     if(a.controlWaiting || a.runWaiting)return;
     await this.handle({type:"readTasks",stop:a.session.stop,generation:a.session.generation});
     if(d.rtos!==os && d.rtos.valid)return d.rtos;
+  }
+
+  stopPage(view=this.data){
+    this.pages.delete(view);
+    view.memoryInterval=0;
+  }
+
+  async readPage(msg,view=this.data,notify){
+    if(msg.type==="stopRam"){this.stopPage(view);return}
+    const {address,length,interval=view.memoryInterval??0}=msg;
+    if(interval!==0 && !watchIntervals.includes(interval))throw pxText.error("请选择刷新间隔");
+    const page={address,length,interval,notify};
+    this.stopPage(view);
+    try{
+      if(interval){
+        if(!["attached","running"].includes(this.adapter.session.phase))
+          throw pxText.error("处理器已暂停，可读取一次或在运行后开始刷新");
+        this.pages.set(view,page);
+      }
+      await this.memory(address,length,view);
+      if(this.pages.get(view)===page){
+        view.memoryInterval=interval;
+        page.next=Date.now()+interval;
+      }
+    }catch(e){this.stopPage(view);throw e}
   }
 
   async memory(address,length,view=this.data) {
@@ -397,6 +425,24 @@ class Instruments {
       if(!changed)this.adapter.onChange?.(this.adapter,"watch");
     }
     if(this.adapter.controlWaiting)return changed;
+    // Share the existing serialized observation loop. A closed editor or a
+    // newer page request must never inherit an in-flight timer or its result.
+    for(const [view,page] of this.pages){
+      if(this.adapter.controlWaiting || !this.current())return changed;
+      if(Date.now()<page.next)continue;
+      const row={memory:view.memory};
+      let error;
+      try{await this.memory(page.address,page.length,row)}
+      catch(e){error=e}
+      if(this.pages.get(view)!==page || !this.current())continue;
+      view.memory=row.memory;
+      if(error)this.stopPage(view);
+      else page.next=Date.now()+page.interval;
+      if(page.notify)page.notify(error);
+      else if(error){Object.assign(this.data,pxText.field("error",error.diagnostic??error.message));changed=true}
+      else if(!changed)this.adapter.onChange?.(this.adapter,"memory");
+    }
+    if(this.adapter.controlWaiting)return changed;
     if(this.data.rtt.streaming && !this.mappedRtt && this.data.rtt.address!=null && Date.now()>=(this.nextRtt??0)) {
       this.nextRtt=Date.now()+85;
       try {changed=await this.readRtt() || changed}
@@ -512,7 +558,7 @@ class Instruments {
           }finally {delete os.reading}
           break;
         }
-        case "readRam": await this.memory(msg.address,msg.length); break;
+        case "stopRam": case "readRam": await this.readPage(msg); break;
         case "sendRtt":{
           const rtt=d.rtt,prev=rtt.tx;
           try {await this.writeRtt(msg.text,msg)}

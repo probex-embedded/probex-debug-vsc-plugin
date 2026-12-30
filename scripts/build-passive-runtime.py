@@ -267,6 +267,18 @@ def patch_monitor_api(tools):
     # for the FIRST explicit observation. No new discovery on passive open.
     session = tools / "probe_session/session.rs"
     src = session.read_text()
+    # CompleteAttach already calls discover_target, just like configure_transport.
+    # DmiDiscover is for explicit board scripts: it forces raw JTAG scans and
+    # latches script_dmi_settings, bypassing the firmware's native DMI path.
+    raw_discovery = """            let _ = ctx.client.request(&IpcRequest::TargetSetup {
+                session: session_id,
+                action: TargetSetup::DmiDiscover,
+            });
+"""
+    if src.count(raw_discovery) != 1:
+        raise RuntimeError("Review upstream deferred discovery")
+    src = src.replace(raw_discovery, "").replace("SessionId, TargetSetup, TransportType,",
+                                                   "SessionId, TransportType,")
     marker = '                Ok(IpcResponse::Ok) => Ok(json!({ "session_id": sid, "attached": true })),'
     if src.count(marker) != 1:
         raise RuntimeError("Review upstream complete_attach response")

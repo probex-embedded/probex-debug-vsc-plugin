@@ -28,8 +28,8 @@ function selectNames(win,target,names,title,limit,allowStopped=false) {
   const order=[...selected];
   picker.canSelectMany=true;
   picker.matchOnDescription=true;
-  picker.placeholder=pxText("搜索变量、成员、数组下标或地址");
-  const status=()=>picker.title=title+" · "+target.image.name+"    "+selected.length+" / "+limit;
+  picker.placeholder=allowStopped?pxText("变量或 RAM 地址，例如 0x20000000:u16（默认 u32）"):pxText("搜索变量、成员、数组下标或地址");
+  const status=()=>picker.title=title+" · "+(target.image.name||target.board)+"    "+selected.length+" / "+limit;
   const sync=()=>{
     updating=true;
     picker.items=[...items.values()];
@@ -41,19 +41,26 @@ function selectNames(win,target,names,title,limit,allowStopped=false) {
   sync();
   return new Promise(resolve=>{
     let accepted;
+    let transient;
     picker.onDidChangeValue(value=>{
       const name=value.trim();
-      if(items.has(name) || !name.includes("["))return;
-      const v=info.resolve?.(name);
-      if(!v)return;
-      items.set(name,item(v));
+      const address=allowStopped && /^0x/i.test(name);
+      if(transient && !selected.includes(transient))items.delete(transient);
+      const removed=!!transient;
+      transient=undefined;
+      const v=!items.has(name) && (address || name.includes("[")) && info.resolve?.(name);
+      if(!v && !removed)return;
+      if(v){
+        items.set(name,item(v));
+        if(address)transient=name;
+      }
       sync();
     });
     picker.onDidChangeSelection(values=>{
       if(updating)return;
       const halted=!allowStopped && values.find(v=>v.haltOnly);
       const next=values.filter(v=>allowStopped||!v.haltOnly).map(v=>v.label);
-      for(const k of next)if(!order.includes(k) && order.length<items.size)order.push(k);
+      for(const k of next)if(!order.includes(k))order.push(k);
       selected=order.filter(k=>next.includes(k));
       if(halted || selected.length>limit){
         selected=selected.slice(0,limit);

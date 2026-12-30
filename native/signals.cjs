@@ -18,6 +18,18 @@ function ramBus(plan,address,length) {
   const bus=probeAddress(plan,bank,address);
   if(Number.isSafeInteger(bus) && bus>=0 && bus+length<=0x100000000)return bus;
 }
+// A raw watch uses a CPU address. Translate and merge aligned spans only
+// in layout(), exactly as for a DWARF scalar on the selected core.
+function addressSignal(image,name){
+  const match=/^(0x[0-9a-f]{1,8})(?::([ui](?:8|16|32)|f32|f64))?$/i.exec(name);
+  if(!match)return;
+  const address=Number(match[1]),type=match[2]?.toLowerCase()??"u32";
+  const size=widthOf(type),span=watchSpan(address,size);
+  const bus=ramBus(image.plan,span.address,span.length);
+  if(bus==null || bus%4)return;
+  const access=memoryAccess({plan:image.plan,image},span.address,span.length,false);
+  return {name,address,type,size,typeName:type,haltOnly:access==="bus"};
+}
 function scalar(bytes,v,off=0) {
   return readScalar(new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),off,typeOf(v));
 }
@@ -62,6 +74,7 @@ function typedCatalog(image,metadata) {
   }
   function resolve(name){
     if(candidates.has(name))return candidates.get(name);
+    if(/^0x/i.test(name))return addressSignal(image,name);
     const m=/^([a-zA-Z_]\w*)(?:\[([0-9]+)\]|(?:\.\w+)+)$/.exec(name);
     if(!m || (m[2] && String(Number(m[2]))!==m[2]))return;
     const root=defs.get(m[1]);
@@ -190,5 +203,5 @@ function channelPlan(target) {
   const {regions,bytes}=sampleLayout(target.sampleVariables,target.plan);
   return {...ratePlan(target,regions),regions:regions.length,bytes};
 }
-module.exports={ramBus,scalar,printable,valueText,typeOf,typedCatalog,selectSignals,
+module.exports={ramBus,addressSignal,scalar,printable,valueText,typeOf,typedCatalog,selectSignals,
   layout,sampleLayout,channelPlan,scopePeriodsUs,MAX_CHANNELS,MAX_WATCHES};

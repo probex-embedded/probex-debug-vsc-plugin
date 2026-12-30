@@ -40,6 +40,7 @@ window.liveTools = (() => {
       <button type="button" data-action="ram-bookmark" title="${pxText("添加或移除地址书签")}">☆</button>
       <button type="button" data-action="ram-map" title="${pxText("查看内存映射与 ELF 段")}">${pxText("{0} 映射",icon("ListTree",14))}</button>
       <button class="primary" type="submit">${pxText("读取")}</button>
+      <select id="ramRate" title="${pxText("自动刷新")}" aria-label="${pxText("刷新间隔")}">${options([0,100,250,500,1000,2000],data.memoryInterval??0,n=>!n?pxText("手动刷新"):n>=1000?n/1000+" s":n+" ms")}</select>
       <select id="ramLength" aria-label="${pxText("读取字节数")}">${options(lengths,m?.bytes.length??128,n=>n+" B")}</select>
       <select id="ramWidth" aria-label="${pxText("显示格式")}">${options([1,2,4,"f32"],float32?"f32":width,n=>n==="f32"?"Float32":n*8+pxText(" 位"))}</select>
       <button type="button" id="ramEndian" data-action="ram-endian" title="${pxText("切换字节序 · LE 小端 / BE 大端")}" ${width===1?"disabled":""}>${littleEndian?"LE":"BE"}</button>
@@ -50,7 +51,7 @@ window.liveTools = (() => {
       <span class="spacer"></span><small id="ramStamp"></small></form>
       <div id="ramGrid" tabindex="0" aria-label="${pxText("内存数据，F7 下一处变化，Shift+F7 上一处变化")}"></div>
       <div id="ramDetails" class="li-foot" hidden>
-        <code></code><div class="li-actions">${tool("ram-copy","Copy",pxText("复制选中值"),"",14)}${tool("ram-cite","Pin",pxText("将选中值加入调试记录"),"",14)}${tool("ram-export","Download",pxText("保存当前内存窗口"),"",14)}</div>
+        <code></code><div class="li-actions">${tool("ram-watch","Radio",pxText("添加实时变量"),"",14)}${tool("ram-copy","Copy",pxText("复制选中值"),"",14)}${tool("ram-cite","Pin",pxText("将选中值加入调试记录"),"",14)}${tool("ram-export","Download",pxText("保存当前内存窗口"),"",14)}</div>
         <span class="spacer"></span><small id="ramDiff"></small>
         <button type="button" class="link" data-action="ram-return" title="${pxText("重新读取基准地址的内存")}" hidden>${pxText("返回基准地址")}</button>
         <div id="ramNavigate" class="li-controls" hidden>
@@ -90,7 +91,7 @@ window.liveTools = (() => {
     if(!page)return toast(delta?pxText("已到当前内存区域边界"):pxText("地址或读取长度超出目标内存映射"));
     pendingPage={...page,location,length};
     $("#ramAddress").value=addr(page.start);
-    window.sendLive({type:"readRam",address:page.start,length});
+    window.sendLive({type:"readRam",address:page.start,length,interval:Number($("#ramRate").value)});
   }
   function setFormat(format){
     float32=format==="f32";
@@ -189,6 +190,10 @@ window.liveTools = (() => {
     const cell=$('#ramGrid [data-ram="'+address+'"]');
     if(!cell)return;
     selection=address;
+    const watch=$('[data-action="ram-watch"]');
+    const region=SegmentView.locate(activeTarget.plan,address)?.region;
+    watch.disabled=region?.type!=="ram" || address+width>region.end || (!littleEndian && width>1);
+    watch.title=watch.disabled?pxText("实时变量支持 RAM 中的小端数值"):pxText("添加实时变量");
     $('#ramGrid [aria-pressed="true"]')?.setAttribute("aria-pressed","false");
     cell.setAttribute("aria-pressed","true");
     const symbol=origin?.address===selection && origin.name || [...symbols.keys()].find(key=>symbols.get(key)===selection);
@@ -396,8 +401,8 @@ window.liveTools = (() => {
   function render(tab,data){
     if(tab==="registers")return window.registerTools.render();
     symbols.clear();
-    for(const {name,address} of [...data.variables,...data.sampleVariables,...(data.watch?.variables??[])])symbols.set(name,address);
-    if(data.rtt.address!=null && activeTarget.plan.rttSymbol)symbols.set(activeTarget.plan.rttSymbol,data.rtt.address);
+    for(const {name,address} of [...(data.variables??[]),...(data.sampleVariables??[]),...(data.watch?.variables??[])])symbols.set(name,address);
+    if(data.rtt?.address!=null && activeTarget.plan.rttSymbol)symbols.set(activeTarget.plan.rttSymbol,data.rtt.address);
     if(data.entry!=null)symbols.set(pxText("ELF 入口"),data.entry);
     if(tab==="memory"){
       for(const [name,address] of addressEntries)symbols.set(name,address);
@@ -407,7 +412,12 @@ window.liveTools = (() => {
     return '<div id="liveProtocol" class="protocol"></div>';
   }
   function update(data){
-    if($("#ramGrid"))updateRam(data.memory);
+    if($("#ramGrid")){
+      const rate=$("#ramRate");
+      rate.disabled=session.scene.phase==="paused";
+      rate.value=String(data.memoryInterval??0);
+      updateRam(data.memory);
+    }
     if($("#rttLog"))updateRtt(data.rtt);
     if($("#liveProtocol"))$("#liveProtocol").innerHTML=protocolView(data);
   }
@@ -467,6 +477,9 @@ window.liveTools = (() => {
         return readRam();
       case "ram-diff-prev":return nextChange(true);
       case "ram-diff-next":return nextChange(false);
+      case "ram-watch":
+        if(ram && selection!=null)window.sendLive({type:"watchAddress",address:selection,format:float32?"f32":"u"+width*8});
+        return;
       case "ram-copy":
         if(ram){
           const cell=$('#ramGrid [aria-pressed="true"]');
@@ -511,6 +524,10 @@ window.liveTools = (() => {
     update(data);
     if($("#ramForm")){
       $("#ramForm").onsubmit=e=>{e.preventDefault();readRam()};
+      $("#ramRate").onchange=e=>{
+        if(Number(e.target.value))readRam();
+        else window.sendLive({type:"stopRam"});
+      };
       $("#ramWidth").onchange=e=>{
         setFormat(e.target.value);
         updateRam(state.instruments.memory,true);

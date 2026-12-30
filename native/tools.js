@@ -324,6 +324,11 @@ function showTab(next){
 window.addEventListener("message",({data})=>{
   if(data.type==="peripheralDetail"){
     if(state?.scene.generation===data.generation)window.registerDetails.peripheral(data);
+  }else if(data.type==="memoryPage"){
+    if(!current?.hardware || data.generation!==state.scene.generation || data.identity!==state.identity)return;
+    Object.assign(state.instruments,{memory:data.memory,memoryInterval:data.memoryInterval});
+    if(data.error)toast(data.error);
+    if(tab==="memory")window.liveTools.update(state.instruments);
   }else if(data.type==="watch"){
     if(!current?.hardware || data.generation!==state.scene.generation || data.identity!==state.identity)return;
     Object.assign(state.instruments,{watch:data.watch,protocol:data.protocol});

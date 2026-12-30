@@ -908,7 +908,7 @@ class HardwareAdapter {
       const d=this.live.data;
       const {configureWatch}=require("./live-watch.cjs");
       const watch=configureWatch(this.target,names,d.watch.interval);
-      if(watch.variables.length===d.watch.variables.length && watch.variables.every((v,i)=>v===d.watch.variables[i]))return false;
+      if(watch.variables.length===d.watch.variables.length && watch.variables.every((v,i)=>v.name===d.watch.variables[i].name))return false;
       d.watch=watch;
       if(this.session.phase==="attached" && !this.live.observing)clearTimeout(this.timer);
       this.onChange(this,"instruments");
@@ -919,11 +919,11 @@ class HardwareAdapter {
     if(msg.type==="stopSample" && msg.generation===this.target.generation)this.live.stopSample();
     return this.enqueue(async()=>{
       if(!this.ready || msg.generation!==this.target.generation) return;
-      if(this.controlWaiting && ["sample","readTasks","watchStart","startRtt"].includes(msg.type))return;
+      if(this.controlWaiting && ["sample","readTasks","watchStart","startRtt","readRam"].includes(msg.type))return;
       if(msg.type==="readTasks" && this.runWaiting)return;
       const passive=this.session.phase==="attached";
       await this.live.handle(msg);
-      if(passive && this.live.observing && ["sample","watchStart","startRtt"].includes(msg.type)) this.observeWindow();
+      if(passive && this.live.observing && ["sample","watchStart","startRtt","readRam"].includes(msg.type)) this.observeWindow();
     });
   }
   observeWindow() {
