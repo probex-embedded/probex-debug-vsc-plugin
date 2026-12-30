@@ -13,6 +13,7 @@
 ### Multicore debugging and breakpoint recovery
 
 - **Share one probe across RISC-V cores.** Launch the primary hart, then attach to a second hart once the firmware starts it. Each session keeps its own registers, call stack, watches and hardware breakpoints. RAM launches now reset the target before loading the image so reset cannot erase newly loaded code.
+- **Watch variables on secondary cores.** ProbeX now recognizes the additional 240 KiB of AXI SRAM used by secondary-core SDK images on HPM6700 and HPM6E00 targets. Attaching with the matching ELF resolves variables in that range in both Watch and Memory.
 - **Keep running when hardware slots fill up.** If a RISC-V instruction requires a hardware breakpoint and no slot is free, VS Code marks it as waiting. F5 continues with the installed breakpoints. ProbeX retries waiting locations when a slot becomes available, including locations in other source files.
 - **Recover after an interrupted session.** ProbeX saves breakpoint and watchpoint assignments atomically, including reassigned RISC-V triggers and Cortex-M FPB slots. On the next launch, ProbeX can restore confirmed Flash traps even when the new ELF omits those addresses. Keep the previous ELF available for this case. Attach leaves Flash untouched.
 
@@ -48,6 +49,7 @@
 ### 多核调试与断点恢复
 
 - **多个 RISC-V 核共享一支探针。** 先启动主核调试，等固件启动副核后再附加。每个会话独立显示寄存器、调用栈和 Watch，硬件断点按核管理。RAM 调试先复位再装载，避免复位清掉刚写入的代码。
+- **查看副核变量。** 补全 HPM6700 和 HPM6E00 系列 SDK 为副核分配的 240 KiB AXI SRAM。附加副核并选择对应 ELF 后，Watch 和内存窗口都能正确读取这段地址内的变量。
 - **硬件断点用完后仍可按 F5 继续。** 如果某条 RISC-V 指令只能使用硬件断点，VS Code 会标明它正在等待空闲槽位，其余已安装的断点照常生效。释放槽位后，ProbeX 会自动尝试补位，包括其他源文件中等待的断点。
 - **异常退出后恢复断点。** ProbeX 原子保存硬件断点和数据断点的分配记录，跟踪 RISC-V 触发器补位和 Cortex-M FPB 换槽。即使新 ELF 没有覆盖旧断点地址，下次启动调试时也能恢复可确认的 Flash 原始指令。请为这种情况保留旧 ELF。仅附加不会改写 Flash。
 
