@@ -4,7 +4,7 @@
 
 Debug Cortex-M and RISC-V with native VS Code breakpoints, Call Stack and Watch. A single VSIX includes the ProbeX runtime, SWO receiver and Insight ELF/DWARF engine. Keep your toolchain. No GDB or separate debug server required.
 
-## What’s new in 0.1.1
+## Highlights
 
 - **Debug multiple RISC-V cores.** Launch the primary hart and attach to a secondary hart on the same probe. Switch between independent ELF files, registers, call stacks and Watch values.
 - **Keep sampling while you inspect memory.** The ProbeX acceleration protocol schedules RTT, Live Watch and memory reads between sampling frames on supported probes. Probe timestamps keep waveform measurements independent of UI refresh.
@@ -41,7 +41,7 @@ Enable `catchFaults` to decode HFSR and CFSR flags and unwind the exception fram
 
 ![Cortex-M85 HardFault decoded with HFSR/CFSR flags and automatic stack unwind to the faulting instruction](docs/marketplace/hardfault.png)
 
-**0.1.1** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 & x64 · English / 简体中文 · [BSD-3-Clause](LICENSE)
+**0.1.2** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 & x64 · English / 简体中文 · [BSD-3-Clause](LICENSE)
 
 [github.com/probex-embedded](https://github.com/probex-embedded) · [Extension Repo](https://github.com/probex-embedded/probex-debug-vsc-plugin) · [probex-host-tools](https://github.com/probex-embedded/probex-host-tools) · [User Guide](docs/USER_GUIDE.md) · [Target Matrix](docs/portability/README.md) · [ACP Spec](docs/acp.md) · [Changelog](CHANGELOG.md) · [Notices](THIRD_PARTY.md)
 
@@ -55,7 +55,7 @@ Acceleration depends on probe firmware and target support. APv2 hardware-timed s
 
 在 VS Code 原生断点、调用栈和 Watch 中调试 Cortex-M 与 RISC-V。单个 VSIX 内置 ProbeX 运行时、SWO 接收器和 Insight ELF/DWARF 引擎。沿用现有工具链，无需 GDB 或独立调试服务器。
 
-### 0.1.1 更新亮点
+### 功能亮点
 
 - **多核共用一支探针。** 启动 RISC-V 主核后附加副核。切换内核时，ELF、寄存器、调用栈和 Watch 跟随当前会话。
 - **查看内存时保持连续采样。** 在支持的探针上，ProbeX 自有加速协议在采样帧之间调度 RTT、Live Watch 和内存读取。波形测量使用探针时间戳，不受界面刷新速度影响。
@@ -73,7 +73,7 @@ Acceleration depends on probe firmware and target support. APv2 hardware-timed s
 - **分析调度延迟。** 对比任务执行、就绪等待和中断活动，支持 SystemView 录制、回放和 CSV 导出。
 - **按需与 AI 协作。** 将选定的停机现场或时间线区间交给 VS Code 模型或 ACP 智能体分析。本地调试可完全离线使用。
 
-**0.1.1** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 与 x64 · 中英文免重启切换 · [BSD-3-Clause](LICENSE)
+**0.1.2** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 与 x64 · 中英文免重启切换 · [BSD-3-Clause](LICENSE)
 
 [github.com/probex-embedded](https://github.com/probex-embedded) · [扩展仓库](https://github.com/probex-embedded/probex-debug-vsc-plugin) · [probex-host-tools](https://github.com/probex-embedded/probex-host-tools) · [使用指南](docs/USER_GUIDE.md) · [目标适配矩阵](docs/portability/README.md) · [ACP 规范](docs/acp.md) · [更新记录](CHANGELOG.md) · [第三方声明](THIRD_PARTY.md)
 

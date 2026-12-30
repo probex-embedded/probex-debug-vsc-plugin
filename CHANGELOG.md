@@ -1,3 +1,11 @@
+# ProbeX Debug 0.1.2
+
+**Marketplace packaging fix** · All four platform packages now declare public visibility. The release checks verify the visibility and platform of each VSIX before upload. Debugging features and the UI are unchanged from 0.1.1.
+
+**Marketplace 发布修复** · 四个平台的安装包均已声明公开可见。上传前逐包检查公开属性和目标平台。调试功能及界面与 0.1.1 保持一致。
+
+---
+
 # ProbeX Debug 0.1.1
 
 [English](#english) · [简体中文](#简体中文)

@@ -5,6 +5,7 @@ import re
 import shutil
 import sys
 from urllib.request import urlopen
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 root = Path(__file__).resolve().parents[1]
@@ -24,8 +25,14 @@ for target in platforms:
     elif platform != 'gallery':
         continue
     elif not output.is_file():
-        continue
+        raise SystemExit(f"Missing release package: {output}")
     with ZipFile(output) as archive:
+        metadata = ElementTree.fromstring(archive.read('extension.vsixmanifest')).find('{*}Metadata')
+        flags = (metadata.findtext('{*}GalleryFlags') or '').split()
+        if 'Public' not in flags:
+            raise SystemExit(f'Missing Public gallery flag in {output}')
+        if metadata.find('{*}Identity').get('TargetPlatform') != target:
+            raise SystemExit(f'Unexpected target platform in {output}')
         manifest = json.loads(archive.read('extension/package.json'))
         if any(manifest[key] != pkg[key] for key in ('publisher', 'name', 'version')):
             raise SystemExit(f'Unexpected extension identity in {output}')

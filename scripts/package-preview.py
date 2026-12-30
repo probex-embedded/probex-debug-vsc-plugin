@@ -24,7 +24,7 @@ def manifest(pkg, platform):
     SubElement(meta, "License").text = "extension/LICENSE"
     SubElement(meta, "Tags").text = ",".join(pkg["keywords"])
     SubElement(meta, "Categories").text = ",".join(pkg["categories"])
-    SubElement(meta, "GalleryFlags").text = "Preview" if pkg.get("preview") else ""
+    SubElement(meta, "GalleryFlags").text = "Public Preview" if pkg.get("preview") else "Public"
     if pkg.get("icon"):
         SubElement(meta, "Icon").text = "extension/" + pkg["icon"]
     props = SubElement(meta, "Properties")

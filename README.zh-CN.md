@@ -12,7 +12,7 @@
 - **RTOS 分析**　通过 RTT 实时跟随 SystemView，也可录制或回放，用双游标选取区间，分清任务执行、就绪等待与中断抢占。停机后可沿任务栈回到源码。
 - **AI 协作**　选中停机现场或时间区间，把可读摘要和结构化数据交给 VS Code 模型或 ACP 智能体。离线调试无需 AI 账号。
 
-**0.1.1** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
+**0.1.2** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
 
 > [使用手册](docs/USER_GUIDE.md) · [Marketplace 介绍页](MARKETPLACE.md) · [更新记录](CHANGELOG.md) · [目标适配与验证范围](docs/portability/README.md) · [ACP 协作适配器](docs/acp.md)
 

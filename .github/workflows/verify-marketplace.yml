@@ -1,0 +1,51 @@
+name: Verify Marketplace installation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: linux-x64, runner: ubuntu-24.04, download: linux-x64}
+          - {platform: win32-x64, runner: windows-2025, download: win32-x64-archive}
+          - {platform: darwin-arm64, runner: macos-15, download: darwin-arm64}
+          - {platform: darwin-x64, runner: macos-15-intel, download: darwin}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install the tagged version from the public gallery in a clean VS Code profile
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          DOWNLOAD: ${{ matrix.download }}
+        run: |
+          set -euo pipefail
+          extension=$(node -p 'const p=require("./package.json"); p.publisher+"."+p.name+"@"+p.version')
+          test "$GITHUB_REF" = "refs/tags/v${extension##*@}"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 "https://update.code.visualstudio.com/latest/$DOWNLOAD/stable" -o vscode.archive
+          case "$PLATFORM" in
+            linux-*) tar -xzf vscode.archive; cli=./VSCode-linux-x64/bin/code ;;
+            win32-*) unzip -q vscode.archive -d vscode; cli=./vscode/bin/code ;;
+            darwin-*) ditto -x -k vscode.archive .; cli="./Visual Studio Code.app/Contents/Resources/app/bin/code" ;;
+          esac
+          args=(--user-data-dir "$PWD/profile" --extensions-dir "$PWD/extensions")
+          "$cli" "${args[@]}" --version
+          "$cli" "${args[@]}" --install-extension "$extension"
+          "$cli" "${args[@]}" --list-extensions --show-versions | tr -d '\r' | grep -Fxi "$extension"
+          node -e '
+            const fs = require("fs");
+            const [id, version] = process.argv[1].split("@");
+            const installed = JSON.parse(fs.readFileSync("extensions/extensions.json", "utf8"))
+              .find(e => e.identifier.id.toLowerCase() === id.toLowerCase() && e.version === version);
+            if (!installed || installed.metadata.targetPlatform !== process.env.PLATFORM)
+              throw Error("Unexpected installed extension or platform");
+            console.log(id, version, installed.metadata.targetPlatform);
+          ' "$extension"
