@@ -27,7 +27,8 @@
 ### Continuous sampling and live reads
 
 - On supported Cortex-M APv2 SWD and RISC-V JTAG probes, continuous sampling can share the debug port with RTT, Live Watch and memory refresh. Watching a different RAM address no longer requires restarting capture on every refresh.
-- Multi-channel traces keep each memory region separate. The oscilloscope splits the waveform at service gaps so measurements use actual probe timestamps.
+- On supported APv2 probes, RTT reads and halt checks can run between sampling frames, reducing restarts at low rates. ProbeX Ethernet filters available rates by SWD clock and bytes per sample group.
+- Multi-channel traces keep each memory region separate. The oscilloscope uses probe timestamps and preserves even a single sample before a gap. For a one-sample window, the panel and AI summary show **—** for the measured rate.
 - Stopping or restarting a debug session now drains pending RTT data before changing channels or symbols. RISC-V sampling handles a 32-bit counter rollover and starts a fresh capture window when older firmware reaches its count limit.
 - ProbeX uses the capabilities advertised by the probe. Older firmware retains its existing capture modes.
 
@@ -61,7 +62,8 @@
 ### 连续采样与实时读取
 
 - 在支持该能力的 Cortex-M APv2 SWD 和 RISC-V JTAG 探针上，连续采样可与 RTT、实时变量和内存刷新共享调试接口。查看其他 RAM 地址时，无需在每次刷新时重启采样。
-- 多通道波形按各自的内存区域解码。示波器在总线交接处拆分波形，按探针的实际时间戳测量。
+- 支持该能力的 APv2 探针可在采样帧之间读取 RTT、检查停机状态，减少低采样率下的采集重启。ProbeX Ethernet 根据 SWD 时钟和每组采样的字节数筛选可用采样率。
+- 多通道波形按各自的内存区域解码。示波器按探针时间戳测量，采样间隙前即使只剩一个采样点也会保留。单点无法计算实测速率，面板和 AI 摘要均显示 **—**。
 - 停止或重启调试、切换通道或符号前，插件会先接收已读出的 RTT 数据。RISC-V 连续采样支持跨越 32 位计数边界，旧固件达到计数上限时会开启新的采样窗口。
 - 插件根据探针报告的能力选择采集方式，旧固件沿用原有采集模式。
 

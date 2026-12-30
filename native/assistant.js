@@ -374,7 +374,7 @@ ${watch.rows.map(r=>
       else {
         const lines=Object.entries(capture.stats).map(([name,s])=>name+" "+s.min+"–"+s.max+
           pxText("，峰峰值 ")+s.peak_to_peak+(s.frequency_hz?pxText("，估计 {0} Hz",s.frequency_hz):""));
-        result.push(pxText("窗口 #{0} · {1} Hz，{2} 点，迟到 {3} 帧。{4}。",capture.id,capture.hz,capture.count,capture.late,lines.join("。")));
+        result.push(pxText("窗口 #{0} · {1} Hz，{2} 点，迟到 {3} 帧。{4}。",capture.id,capture.hz??"—",capture.count,capture.late,lines.join("。")));
       }
     }
     if(/内存|\b(?:RAM|memory)\b|0x[\da-f]{5,}/i.test(q) && memory) {

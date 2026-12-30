@@ -194,6 +194,11 @@ function ratePlan(target,regions) {
     // Same compact window and negotiated foreground budget as Insight pacedApv2.
     periods=connection.transport==="swd" && regions.length===1 && (region.address&15)+region.length<=16
       ?periods.filter(us=>{
+        if(probe?.type==="eth"){
+          // Ethernet schedules one MEM-AP window read per group. Its
+          // documented budget includes fixed overhead and scales with SWD clock.
+          return target.apv2Paced===true && us>=20+Math.ceil(130e6*(words+3)/hz);
+        }
         if(us%words)return false;
         const tick=us/words;
         if(target.apv2MinTick!=null){
