@@ -159,7 +159,7 @@ function restoreHardware(saved,folder){
 // Persist only a peer's passive symbol context. Never replay startup scripts.
 function peerChoices(entries,owner){
   return entries.filter(e=>e.adapter.groupOwner===owner && e.adapter.joined)
-    .map(({adapter:{target:p}})=>({coreId:p.coreId,ap:p.connection.ap,elf:p.elfPath,
+    .map(({adapter:{target:p}})=>({coreId:p.coreId,ap:p.connection.ap,hart:p.connection.hart,elf:p.elfPath,
       sourceFileMap:p.sourceFileMap,attach:true}));
 }
 module.exports={buildCMake,runTask,peerChoices,isElf,portable,sourceKey,chooseImage,build,restoreHardware,cmakeImages};

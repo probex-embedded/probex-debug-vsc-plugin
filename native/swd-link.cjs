@@ -14,7 +14,7 @@ function canShareSwd(a,b){
 // A physical ProbeX runtime session has one SWD clock and a default AP.
 // The default belongs to the first opener only. Every operation on an
 // attached port must address its own AP, including RTT and periodic reads.
-class SwdLink {
+class ProbeLink {
   constructor(client){
     this.client=client;
     this.ports=new Map();
@@ -25,6 +25,8 @@ class SwdLink {
     this.tail=result.catch(()=>{});
     return result;
   }
+}
+class SwdLink extends ProbeLink {
   port(target){
     const ap=target.connection.ap,link=this,client=this.client;
     if(this.ports.size && (!this.session || client.closed ||
@@ -105,4 +107,4 @@ class SwdLink {
     };
   }
 }
-module.exports={SwdLink,canShareSwd};
+module.exports={ProbeLink,SwdLink,canShareSwd};

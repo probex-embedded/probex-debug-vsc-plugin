@@ -23,7 +23,7 @@ const drivers=new Map([
       return ranges.length && ranges.every(r=>r.type==="ram" &&
         !regionAt(ramRanges,r.start)?.external)?"ram":undefined;
     },
-    create:target=>new (require("./hardware.cjs").Board)(target)
+    create:(target,link)=>new (require("./hardware.cjs").Board)(target,undefined,link)
   }]
 ]);
 function capabilities(core){

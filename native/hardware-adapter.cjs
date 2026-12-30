@@ -297,6 +297,11 @@ class HardwareAdapter {
         const warning=version==="edited" || version==="mismatch"?pxText("源码已改动 · ELF 行号未更新"):"";
         if(coverage || warning)item.message=[coverage,warning].filter(Boolean).join(" · ");
       }
+      const waiting=this.waitingStatus(point);
+      if(waiting){
+        Object.assign(item,waiting);
+        point.installError=waiting.message;
+      }
     }
     if(byLine) {
       for(const [key,p] of s.breaks) if(p.file===file) s.breaks.delete(key);
@@ -311,8 +316,29 @@ class HardwareAdapter {
     return t.request==="launch" && t.flashBreakpoints && this.session.phase!=="running" &&
       t.plan.ranges.some(r=>r.type==="flash");
   }
+  waitingStatus(point){
+    const waiting=this.board.waitingHardware;
+    if(!waiting?.size)return;
+    const pcs=point.addresses??[point.address];
+    const n=pcs.filter(pc=>!waiting.has(pc)).length;
+    if(n===pcs.length)return;
+    const reason=pxText("此指令需要硬件断点，正在等待空闲槽位");
+    return {verified:n>0,message:n?pxText("断点覆盖 {0}/{1} 个位置 · {2}",n,pcs.length,reason):reason};
+  }
+  reportPlacement(point,errors){
+    const failed=(point.addresses??[point.address]).find(pc=>errors.has(pc));
+    const status=failed!==undefined?{verified:false,message:errors.get(failed)}:this.waitingStatus(point);
+    if(!status && !point.installError)return;
+    point.installError=status?.message;
+    this.event("breakpoint",{reason:"changed",breakpoint:{id:point.id,...(status??{verified:true})}});
+  }
   async applyPoints(rules,keep=new Set()){
     const b=this.board,rounds=[];
+    // A running edit replaces only one DAP group. A freed trigger can
+    // also satisfy a pending point in a different file or group.
+    const retry=[...(b.waitingHardware??[])].filter(pc=>keep.has(pc));
+    for(const pc of retry)keep.delete(pc);
+    if(retry.length)rounds.push(retry);
     // Every logical breakpoint gets its first location before extra ranges.
     for(const p of rules){
       const pcs=p.addresses??[p.address];
@@ -328,12 +354,21 @@ class HardwareAdapter {
     }
     if(b.target?.flashRecovery)
       await b.target.flashRecovery.arm([...desired].filter(pc=>b.canFlashPoint(pc,true)));
+    for(const pc of b.waitingHardware??[])if(!desired.has(pc))b.waitingHardware.delete(pc);
     const remove=[];
     for(const pc of b.points)if(!desired.has(pc)){
       if(b.flashPoints?.has(pc) && b.installPoints)remove.push(pc);
       else await b.point(pc,false,true);
     }
-    if(b.installPoints)return b.installPoints(rounds,remove,this.deferPoints);
+    if(b.installPoints){
+      const errors=await b.installPoints(rounds,remove,this.deferPoints);
+      if(retry.length){
+        const s=this.session;
+        for(const p of [...s.breaks.values(),...s.functionBreaks.values(),...s.instructionBreaks.values()])
+          if(retry.some(pc=>covers(p,pc)))this.reportPlacement(p,errors);
+      }
+      return errors;
+    }
     const errors=new Map();
     for(const round of rounds)for(const pc of round){
       try{await b.point(pc,true,true)}catch(e){errors.set(pc,e.message)}
@@ -346,12 +381,7 @@ class HardwareAdapter {
     const s=this.session;
     const rules=[...s.breaks.values(),...s.functionBreaks.values(),...s.instructionBreaks.values()];
     const errors=await this.applyPoints(rules);
-    for(const p of rules){
-      const failed=(p.addresses??[p.address]).find(pc=>errors.has(pc));
-      if(failed===undefined && !p.installError)continue;
-      p.installError=errors.get(failed);
-      this.event("breakpoint",{reason:"changed",breakpoint:{id:p.id,verified:failed===undefined,message:p.installError}});
-    }
+    for(const p of rules)this.reportPlacement(p,errors);
     if(errors.size)throw Error(errors.values().next().value);
     this.layoutPending=false;
   }
@@ -527,6 +557,7 @@ class HardwareAdapter {
     return [...this.session.breaks.values()].some(p=>covers(p,address));
   }
   userPoint(pc) {
+    if(this.board.waitingHardware?.has(pc))return false;
     return this.session.instructionBreaks.has(pc) || this.session.functionBreaks.has(pc) || this.hasSourcePoint(pc);
   }
   get returnPc() {return this.frame?.destination}
@@ -1178,6 +1209,7 @@ class HardwareAdapter {
       breakpoints=ids.map(id=>({id,verified:false,message:pxText("仅附加 · 手动暂停后启用")}));
     }else{
       const result=await this.dataPoints.replace(specs,ids);
+      if(this.board.waitingHardware?.size)this.layoutPending=true;
       breakpoints=result.breakpoints.map((point,i)=>({id:ids[i],...point}));
     }
     this.dataSpecs=specs;

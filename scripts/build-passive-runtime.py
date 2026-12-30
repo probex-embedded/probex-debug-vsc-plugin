@@ -458,7 +458,8 @@ fn software_breakpoint(""")
         return rv_placement::order(ctx, sid, args);
     }
     if !arm && action == "rv_hit" {
-        return Ok(json!({"exchange":rv_placement::choose(ctx, sid, args, true)?}));
+        rv_placement::choose(ctx, sid, args, true)?;
+        return Ok(json!({"exchange":null}));
     }
     if !arm && action == "clear_bp" && bp_kind == "auto" {
         if let Some(heat) = ctx.rv_heat.get_mut(&sid) {
@@ -467,8 +468,11 @@ fn software_breakpoint(""")
     }
     let point = match action {""")
     replace(bp, "                        return software_breakpoint(ctx, session_id, address);", """                        if args.get("sites").is_some() {
-                            if let Some(cold) = rv_placement::choose(ctx, sid, args, false)? {
-                                return Ok(json!({"exchange":cold}));
+                            use rv_placement::Placement;
+                            match rv_placement::choose(ctx, sid, args, false)? {
+                                Placement::Exchange(cold) => return Ok(json!({"exchange":cold})),
+                                Placement::HardwareOnly => return Ok(json!({"waiting_hardware":address})),
+                                Placement::Flash => {}
                             }
                         }
                         if args["defer_flash"] == true {
@@ -562,6 +566,10 @@ def build(host, test, platform="linux-x64"):
                     str(ROOT / "scripts/rv-frame-service.patch")], cwd=work, check=True)
     subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/bus-service.patch")], cwd=work, check=True)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
+                    str(ROOT / "scripts/apv2-rtt-gaps.patch")], cwd=work, check=True)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
+                    str(ROOT / "scripts/rv-shared.patch")], cwd=work, check=True)
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"), CARGO_PROFILE_DEV_DEBUG="0",
                CARGO_INCREMENTAL="0", RUSTFLAGS=f"--remap-path-prefix={work}=probex-host-tools")
     env.pop("PROBEX_BUNDLE_VERSION", None)

@@ -10,6 +10,7 @@ const os = require("node:os");
 const { ProbeAdapter } = require("./native/adapter.cjs");
 const { HardwareAdapter } = require("./native/hardware-adapter.cjs");
 const { createBoard, capabilities } = require("./native/drivers.cjs");
+const { canShareHart } = require("./native/hart-link.cjs");
 const { canShareSwd } = require("./native/swd-link.cjs");
 const { findTarget } = require("./native/catalog.cjs");
 const { Views } = require("./native/views.cjs");
@@ -689,9 +690,10 @@ exports.activate = function activate(context) {
       const t=await prepareHardwareTarget(config,folder,++generation);
       try{
         Object.assign(t,scripts);
-        if(t.driver==="riscv-jtag")Object.defineProperty(t,"triggerState",{value:context.globalState});
-        if(t.driver==="cortex-swd")Object.defineProperty(t,"fpbState",{value:context.globalState});
-        Object.defineProperty(t,'flashRecovery',{value:require('./native/flash-recovery.cjs').recovery(t,context.globalState)});
+        if(t.driver==="riscv-jtag")Object.defineProperty(t,"triggerState",{value:require("./native/trigger-state.cjs").triggerState(context)});
+        if(t.driver==="cortex-swd")Object.defineProperty(t,"fpbState",{value:require("./native/trigger-state.cjs").triggerState(context,"arm-points")});
+        if(t.request==="launch")Object.defineProperty(t,"flashRecovery",{value:require("./native/flash-recovery.cjs")
+          .recovery(t,require("./native/trigger-state.cjs").triggerState(context,"flash-points"))});
         t.catchFaults=config.catchFaults===true && t.request==="launch" && t.driver==="cortex-swd";
         if(t.request==="launch" && config.secondaryCores?.length)
           t.secondaryCores=await require("./native/secondary.cjs").prepare(t,config.secondaryCores);
@@ -794,20 +796,20 @@ exports.activate = function activate(context) {
     }
   }
   function attachOptions(options={}){
-    if(!running() || !current.ready || current.target.driver!=="cortex-swd")return options;
+    if(!running() || !current.ready || !["cortex-swd","riscv-jtag"].includes(current.target.driver))return options;
     const t=current.target;
-    const occupied=liveSessions().map(e=>e.adapter.target.connection?.ap);
-    const core=findTarget(t.board)?.cores.find(c=>c.driver===t.driver && capabilities(c).attach && !occupied.includes(c.ap));
+    const occupied=liveSessions().map(e=>e.adapter.target.coreId);
+    const core=findTarget(t.board)?.cores.find(c=>c.driver===t.driver && capabilities(c).attach && !occupied.includes(c.id));
     const next=(!options.request || options.request==="attach") && !options.board && !options.probe && core;
     return {...options,...(next && {request:"attach",board:t.board,coreId:next.id,clockMHz:t.clock,probe:t.probe.address}),
-      connected:{probe:t.probe,debugInterface:t.connection.transport,board:t.board,clockMHz:t.clock,aps:occupied}};
+      connected:{probe:t.probe,debugInterface:t.connection.transport,board:t.board,clockMHz:t.clock,coreIds:occupied}};
   }
   const setupOptions=config=>({request:config.request,probe:config.probe,board:config.board,hart:config.hart,coreId:config.coreId,
     debugInterface:config.debugInterface,clockMHz:config.clockMHz,imageUri:config.imageUri,connectUnderReset:config.connectUnderReset});
   const provider={
     async resolveDebugConfiguration(folder,config) {
       if(!workspace.isTrusted) return null;
-      if(running() && (current.target.driver!=="cortex-swd" || config.request!=="attach"))return null;
+      if(running() && (!["cortex-swd","riscv-jtag"].includes(current.target.driver) || config.request!=="attach"))return null;
       if(!running() && !config.request && !config.name && !config.board && !config.elf && !config.elfPath &&
           !config.probe && !config.profile && !config.projectProvider && !config.cmsisPack && folder)
         config=await projects.preferred(folder)??config;
@@ -882,7 +884,7 @@ exports.activate = function activate(context) {
     const t=adapter.target;
     for(const peer of peers??[]){
       if(!adapter.ready || adapter.board!==board || sessions.get(session.id)!==entry)return;
-      if(!peer.attach || board.link.ports.has(peer.ap))continue;
+      if(!peer.attach || board.link.ports.has(peer.ap??peer.hart))continue;
       const config={type:"probex",name:peer.processor??peer.coreId,hardware:true,request:"attach",
         probe:t.probe.address,board:t.board,coreId:peer.coreId,debugInterface:t.connection.transport,clockMHz:t.clock,elf:peer.elf,
         remember:false,sourceFileMap:peer.sourceFileMap??session.configuration.sourceFileMap};
@@ -916,7 +918,7 @@ exports.activate = function activate(context) {
       finally {creating=false}
       const peers=liveSessions();
       try{
-        if(peers.some(e=>!e.adapter.ready || !canShareSwd(e.adapter.target,t)))
+        if(peers.some(e=>!e.adapter.ready || !(canShareSwd(e.adapter.target,t) || canShareHart(e.adapter.target,t))))
           throw pxText.error("请在同一探针、设备和时钟下附加到另一个核");
         const board=t.hardware?createBoard(t,peers[0]?.adapter.board.link):undefined;
         const adapter=t.hardware?new HardwareAdapter(vscode,t,changed,board,createBoard,()=>++generation):new ProbeAdapter(vscode,t,changed);
@@ -1012,7 +1014,7 @@ exports.activate = function activate(context) {
     if(!choice) return;
     if(running()) {
       const t=current.target;
-      if(choice.hardware && choice.request==="attach" && t.driver==="cortex-swd" &&
+      if(choice.hardware && choice.request==="attach" && ["cortex-swd","riscv-jtag"].includes(t.driver) &&
           choice.probe===t.probe.address && choice.board===t.board && choice.coreId!==t.coreId){
         if(choice.clockMHz!==t.clock || liveSessions().some(e=>e.adapter.target.coreId===choice.coreId))
           throw pxText.error("请在同一探针、设备和时钟下附加到另一个核");

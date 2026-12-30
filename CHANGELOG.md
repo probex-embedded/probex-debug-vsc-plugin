@@ -10,6 +10,12 @@
 - **Follow HPM SDK Explorer.** Select a sample, board, memory mode and build type, then press **F5**. ProbeX builds the project and finds the executable through CMake. No fixed ELF filename is required. Custom launch configurations take precedence.
 - **Rebuild in place.** After editing source, choose **ProbeX → Build and Restart Debugging** to load the new ELF and refresh symbols and source mappings. Breakpoints from files outside the active image stay in VS Code without taking hardware slots on the target.
 
+### Multicore debugging and breakpoint recovery
+
+- **Share one probe across RISC-V cores.** Launch the primary hart, then attach to a second hart once the firmware starts it. Each session keeps its own registers, call stack, watches and hardware breakpoints. RAM launches now reset the target before loading the image so reset cannot erase newly loaded code.
+- **Keep running when hardware slots fill up.** If a RISC-V instruction requires a hardware breakpoint and no slot is free, VS Code marks it as waiting. F5 continues with the installed breakpoints. ProbeX retries waiting locations when a slot becomes available, including locations in other source files.
+- **Recover after an interrupted session.** ProbeX saves breakpoint and watchpoint assignments atomically, including reassigned RISC-V triggers and Cortex-M FPB slots. On the next launch, ProbeX can restore confirmed Flash traps even when the new ELF omits those addresses. Keep the previous ELF available for this case. Attach leaves Flash untouched.
+
 ### Inspect running firmware
 
 - **Flash readback.** On targets with a vendor Flash read API, ProbeX reads actual page contents when merging a partial download and restoring software breakpoints. This fixes programmed data appearing as `FF` and preserves neighboring data in the same sector.
@@ -37,6 +43,12 @@
 - **芯片和开发板分开选。** 按厂商搜索型号。自研板可以直接选芯片，使用评估板时可选对应的板级配置。调试接口和时钟列表随探针和目标能力变化。
 - **跟随 HPM SDK Explorer。** 选择示例、开发板、运行模式和构建类型后按 **F5**。ProbeX 自动构建，通过 CMake 定位实际生成的 ELF，无需写死文件名。已有自定义启动配置时，优先沿用原配置。
 - **修改源码后直接重启。** 选择 **ProbeX → 构建并重启调试**，加载新 ELF 并更新符号和源码映射。当前 ELF 不包含的源文件断点仍保留在 VS Code 中，不占用目标的硬件断点。
+
+### 多核调试与断点恢复
+
+- **多个 RISC-V 核共享一支探针。** 先启动主核调试，等固件启动副核后再附加。每个会话独立显示寄存器、调用栈和 Watch，硬件断点按核管理。RAM 调试先复位再装载，避免复位清掉刚写入的代码。
+- **硬件断点用完后仍可按 F5 继续。** 如果某条 RISC-V 指令只能使用硬件断点，VS Code 会标明它正在等待空闲槽位，其余已安装的断点照常生效。释放槽位后，ProbeX 会自动尝试补位，包括其他源文件中等待的断点。
+- **异常退出后恢复断点。** ProbeX 原子保存硬件断点和数据断点的分配记录，跟踪 RISC-V 触发器补位和 Cortex-M FPB 换槽。即使新 ELF 没有覆盖旧断点地址，下次启动调试时也能恢复可确认的 Flash 原始指令。请为这种情况保留旧 ELF。仅附加不会改写 Flash。
 
 ### 在运行中观察程序
 

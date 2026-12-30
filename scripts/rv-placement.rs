@@ -29,8 +29,15 @@ pub(super) fn order(ctx: &mut McpContext, sid: u64, args: &Value) -> Result<Valu
     Ok(json!({"order":sites.iter().map(|s| s.pc).collect::<Vec<_>>()}))
 }
 
+#[derive(Debug, PartialEq)]
+pub(super) enum Placement {
+    Exchange(u32),
+    HardwareOnly,
+    Flash,
+}
+
 pub(super) fn choose(ctx: &mut McpContext, sid: u64, args: &Value, hit: bool)
-    -> Result<Option<u32>, ToolError>
+    -> Result<Placement, ToolError>
 {
     let pc = parse::req_u32(args, "address")?;
     let misa = parse::req_u32(args, "misa")?;
@@ -52,14 +59,20 @@ pub(super) fn choose(ctx: &mut McpContext, sid: u64, args: &Value, hit: bool)
     // instructions outside the displacement policy must keep a trigger.
     let peers = sites.iter().filter(|s| s.base == point.base && s.pc != pc && !s.flash && ranks[&s.pc] < 3);
     if !hit {
-        return Ok(peers.filter(|s| ranks[&s.pc] < rank)
+        if let Some(cold) = peers.filter(|s| ranks[&s.pc] < rank)
             .min_by_key(|s| (ranks[&s.pc], heat.score(s.pc), s.pc))
-            .map(|s| s.pc));
+        {
+            return Ok(Placement::Exchange(cold.pc));
+        }
+        if rank == 3 {
+            return Ok(Placement::HardwareOnly);
+        }
+        return Ok(Placement::Flash);
     }
     // Successful displaced steps never reprogram NOR, even for progbuf.
     // Use their heat on the next necessary edit, never initiate a rewrite.
     heat.hit(pc, false);
-    Ok(None)
+    Ok(Placement::Flash)
 }
 
 #[test]
@@ -71,8 +84,10 @@ fn rv_displacement_records_heat_without_flash_edits() {
         {"pc":0x1032,"code":[0x83,0xa2,7,0],"base":4096,"size":4096,"flash":false},
         {"pc":0x1068,"code":[0x9c,0x43],"base":4096,"size":4096,"flash":true}
     ]});
-    assert_eq!(choose(&mut ctx, 1, &data, false).unwrap(), Some(0x1032));
+    assert_eq!(choose(&mut ctx, 1, &data, false).unwrap(), Placement::Exchange(0x1032));
+    data["sites"][1]["flash"] = json!(true);
+    assert_eq!(choose(&mut ctx, 1, &data, false).unwrap(), Placement::HardwareOnly);
     data["address"] = json!(0x1068);
-    assert_eq!(choose(&mut ctx, 1, &data, true).unwrap(), None);
-    assert_eq!(choose(&mut ctx, 1, &data, true).unwrap(), None);
+    assert_eq!(choose(&mut ctx, 1, &data, true).unwrap(), Placement::Flash);
+    assert_eq!(choose(&mut ctx, 1, &data, true).unwrap(), Placement::Flash);
 }

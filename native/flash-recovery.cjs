@@ -15,7 +15,7 @@ function recovery(t,state){
   const trapFor=first=>thumb?[0,0xbe]:(first&3)===3?[0x73,0,0x10,0]:[2,0x90];
   const crossings=new Set();
   const image=t.image.fingerprint;
-  const prior=state.get(key,[]);
+  const prior=state.get(key)??[];
   const pending=new Set();
   const resolved=new Map();
   const previous=new Map();
@@ -87,8 +87,8 @@ function recovery(t,state){
     // Record before the first mutation. A hardware point can be demoted to
     // software by the scheduler without another setBreakpoints request.
     async arm(addresses){
+      if(addresses.every(pc=>pending.has(pc)))return;
       const next=new Set([...pending,...addresses]);
-      if(next.size===pending.size)return;
       const sites=new Set(next);
       for(const e of entries)if(e.image===image)for(const pc of e.sites)sites.add(pc);
       const originals={};

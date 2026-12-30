@@ -51,7 +51,7 @@ class ProbeClient {
     for(const root of new Set([dfp].flat().filter(Boolean).map(file=>path.dirname(file))))
       args.push("--allow-artifact-root",root);
     const child=this.child=start(exe,args,{cwd:path.dirname(exe),windowsHide:true,
-      env:{...process.env,PROBEX_LAUNCH_ELF:!passive && flash.length?launchElf:undefined,PROBEX_PASSIVE_ATTACH:passive?"1":"0",
+      env:{...process.env,PROBEX_LAZY_HARTS:"1",PROBEX_LAUNCH_ELF:!passive && flash.length?launchElf:undefined,PROBEX_PASSIVE_ATTACH:passive?"1":"0",
         PROBEX_RV32_XANDES:/xandes/i.test(isa)?"1":"0"}});
     this.pending=new Map();
     this.disconnectListeners=new Set();
@@ -353,13 +353,25 @@ class TargetBoard {
         address>=bank.start && address<bank.end)) &&
       t.plan.ranges.some(r=>r.type==="flash" && address>=r.start && address<r.end);
   }
+  // DAP pre-arms a whole layout in one write. Direct instruction edits and
+  // grouped installs must have the same durable intent before runtime placement.
+  async installAuto(address,options){
+    await this.target.flashRecovery?.arm(options.group??[address]);
+    return this.client.call("breakpoints",{action:"set_bp",kind:"auto",address:hex(address),...options});
+  }
   async flashPoint(address,enable,persistent,deferred){
     const t=this.target,arm=t.plan?.machine===40;
     const managed=arm?this.autoPoints:this.flashPoints;
     if(enable?!this.canFlashPoint(address,persistent):!managed.has(address))return false;
     if(!arm && enable && !deferred)await this.borrowEbreak?.();
-    const result=await this.client.call("breakpoints",{action:enable?"set_bp":"clear_bp",kind:"auto",
-      address:hex(address),...(deferred && {defer_flash:true}),...(arm?{device:t.plan.chip,ap:this.ap}:enable?rvPlacement.placement(this,address):{})});
+    const options={...(deferred && {defer_flash:true}),...(arm?{device:t.plan.chip,ap:this.ap}:enable?rvPlacement.placement(this,address):{})};
+    const result=enable?await this.installAuto(address,options):
+      await this.client.call("breakpoints",{action:"clear_bp",kind:"auto",address:hex(address),...options});
+    if(!arm && enable && result.waiting_hardware===address){
+      this.waitingHardware.add(address);
+      return true;
+    }
+    this.waitingHardware?.delete(address);
     if(deferred && result.deferred===address){
       deferred.add.push(address);
       return true;
@@ -405,21 +417,32 @@ class TargetBoard {
   }
 }
 class Board extends TargetBoard {
-  constructor(target,client=new ProbeClient(target.elfPath,undefined,flashRanges(target),target.request==="attach",spawn,target.image?.empty?target.plan.extensions?.join("_"):target.image?.isa)) {
+  // Logical DAP points without an installed trigger or Flash patch.
+  waitingHardware=new Set();
+  constructor(target,client,link) {
+    client??=link?.client??new ProbeClient(target.elfPath,undefined,flashRanges(target),target.request==="attach",spawn,target.image?.empty?target.plan.extensions?.join("_"):target.image?.isa);
+    if(target.plan?.harts?.length>1){
+      link??=new (require("./hart-link.cjs").HartLink)(client);
+      client=link.port(target);
+    }
     super(target,client);
+    this.link=link;
     const {mode="riscv",transport="jtag",hart=target.plan?.hart??0}=target.connection??{};
     this.connection={mode,transport,hart};
     if(target.triggerState){
       const key="rvTriggers."+JSON.stringify([target.probe.address,target.board,target.plan.idcode,hart]);
       this.ebreakKey="dcsr."+key;
-      this.triggerRecord=()=>target.triggerState.get(key);
+      let saved=target.triggerState.get(key);
+      this.triggerRecord=()=>saved;
       if(target.request==="attach" && this.triggerRecord())client.beforePoint=async()=>{
         await this.recoverTriggers();
         client.beforePoint=undefined;
       };
       client.saveTriggers=async receipts=>{
-        if(!receipts.length && !this.triggerRecord())return;
-        await target.triggerState.update(key,receipts.length?receipts:undefined);
+        const next=receipts.length?receipts:undefined;
+        if(require("node:util").isDeepStrictEqual(saved,next))return;
+        await target.triggerState.update(key,next);
+        saved=next;
       };
     }
   }
@@ -684,12 +707,11 @@ class Board extends TargetBoard {
     await this.control("reset",{reset_kind:"ndm",halt_on_reset:true});
     await this.waitForState("halted");
   }
-  async loadRam(loads,enter=true,reset=false) {
+  async loadRam(loads,enter=true) {
     const t=this.target;
     const ranges=t.plan.ranges.filter(r=>r.type==="ram");
     if(!ranges.length)return;
     for(const segment of loads)await this.write(segment);
-    if(reset)await this.resetAndHalt();
     await this.control("fence_i");
     if(!enter)return;
     const {mstatus}=await this.registers(["mstatus"]);
@@ -821,12 +843,10 @@ class Board extends TargetBoard {
       await t.flashRecovery?.downloaded();
     }
     await this.releaseEbreak();
-    const resetRam=require("./drivers.cjs").resetStage(t,t.plan)==="ram";
-    if(t.postResetScript){
-      if(resetRam)await this.resetAndHalt();
-      await require("./init-script.cjs").run(this,"postResetScript");
-    }
-    await this.loadRam(payload.ram,!bootFromFlash,resetRam && !t.postResetScript);
+    // Reset can invalidate local RAM. Finish it before writing and verifying the image.
+    if(require("./drivers.cjs").resetStage(t,t.plan)==="ram")await this.resetAndHalt();
+    if(t.postResetScript)await require("./init-script.cjs").run(this,"postResetScript");
+    await this.loadRam(payload.ram,!bootFromFlash);
     const obs=bootFromFlash || t.stopAddress!==t.entry ? await this.runTo(t.stopAddress) : undefined;
     const initial=await this.capture(obs);
     if(initial.pc!==t.stopAddress) throw Error(pxText("启动 PC 与 ELF 不符"));
@@ -863,7 +883,9 @@ class Board extends TargetBoard {
     }
   }
   async release() {
-    if(this.client.closed)return this.releaseLostTriggers();
+    if(this.client.closed){
+      try{return await this.releaseLostTriggers()}finally{await this.client.release?.()}
+    }
     try {
       if(this.target.request==="attach") {
         // Leave a running hart alone. Only release points that we installed
@@ -884,7 +906,8 @@ class Board extends TargetBoard {
         await this.waitForState(this.originalState);
       }
     } finally {
-      try {
+      if(this.link)await this.client.release();
+      else try {
         if(this.opened) await this.client.call("session_manage",{action:"close"});
       } finally {
         this.client.close();

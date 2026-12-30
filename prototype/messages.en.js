@@ -2071,6 +2071,7 @@
     "Cortex-M 寄存器操作未完成": "Incomplete Cortex-M register transfer",
     "Cortex-M 调试请求未完成 · {0} · {1}": "Cortex-M debug request failed · {0} · {1}",
     "硬件断点操作未完成 · {0}": "Hardware breakpoint operation failed · {0}",
+    "此指令需要硬件断点，正在等待空闲槽位": "This instruction needs a hardware breakpoint. Waiting for a free slot.",
     "目标内存写入不完整 {0}": "Incomplete target memory write at {0}",
     "复位向量捕获不可用": "Reset vector catch is unavailable",
     "处理器仍处于复位状态": "The processor is still held in reset",

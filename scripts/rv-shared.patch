@@ -1,0 +1,85 @@
+--- a/crates/probex-runtime/src/runtime.rs
++++ b/crates/probex-runtime/src/runtime.rs
+@@ -412,7 +412,11 @@
+         };
+         let harts = declared_harts(target, &config.harts)?;
+         if !config.defer_discovery && (harts.len() > 1 || target != 0) {
++            // SDK startup may release the other harts only after RAM launch.
+             for &hart in &harts {
++                if config.independent_harts && hart != target && crate::engine::lazy_harts() {
++                    continue;
++                }
+                 let state =
+                     core_session
+                         .hart_state(hart)
+--- a/crates/probex-runtime/src/engine/mod.rs
++++ b/crates/probex-runtime/src/engine/mod.rs
+@@ -1047,13 +1047,14 @@
+     /// `select_hart` moves this within `harts`. It does not discover harts.
+     hart: u32,
+ 
+-    /// Every hart this session was told to drive, including `hart`.
++    /// Active harts only. Pending peers are not polled or controlled until selected.
+     ///
+     /// One entry is the attach target. A longer list was declared by the
+     /// caller. The poll asks each of them, and a software breakpoint is
+     /// refused when there is more than one, because the patch is in memory
+     /// every hart executes.
+     harts: Vec<u32>,
++    pending_harts: Vec<u32>,
+     independent_harts: bool,
+ 
+     /// Where observed events go. The daemon forwards this into the
+@@ -1180,7 +1181,13 @@
+         let in_flight_since = Arc::new(AtomicU64::new(0));
+ 
+         let harts = if harts.is_empty() { vec![hart] } else { harts };
++        let (harts, pending_harts) = if independent_harts && lazy_harts() {
++            harts.into_iter().partition(|&h| h == hart)
++        } else {
++            (harts, Vec::new())
++        };
+         let mut engine = SessionEngine {
++            pending_harts,
+             #[cfg(feature = "cortex-points")]
+             dfp_hooks: None,
+             #[cfg(feature = "cortex-points")]
+@@ -2632,3 +2639,7 @@
+ /// the same functions a real session thread would, without a probe.
+ #[cfg(test)]
+ mod scripted;
++
++pub(crate) fn lazy_harts() -> bool {
++    std::env::var_os("PROBEX_LAZY_HARTS").as_deref() == Some(std::ffi::OsStr::new("1"))
++}
+--- a/crates/probex-runtime/src/engine/handlers.rs
++++ b/crates/probex-runtime/src/engine/handlers.rs
+@@ -440,6 +440,18 @@
+ 
+     /// Move later commands onto a hart the caller declared at attach.
+     pub(super) fn handle_select_hart(&mut self, hart: u32) -> Result<(), SessionError> {
++        if let Some(index) = self.pending_harts.iter().position(|&h| h == hart) {
++            let state = self.core_session.hart_state(hart)?;
++            if state.nonexistent || state.unavailable || state.running == state.halted {
++                self.core_session.use_hart(self.hart)?;
++                return Err(SessionError::AttachFailed {
++                    reason: format!("hart {hart} is not ready (status {:#04x})", state.flags),
++                });
++            }
++            self.pending_harts.swap_remove(index);
++            self.harts.push(hart);
++            self.stop_history.track_harts(&[hart]);
++        }
+         if !self.harts.contains(&hart) {
+             return Err(SessionError::Core(
+                 probex_core::ProberError::InvalidArgument {
+--- a/crates/probex-runtime/src/engine/scripted.rs
++++ b/crates/probex-runtime/src/engine/scripted.rs
+@@ -211,6 +211,7 @@
+         rtt: Default::default(),
+         hart: 0,
+         harts: vec![0],
++        pending_harts: Vec::new(),
+         independent_harts: false,
+         events,
+         started: Instant::now(),

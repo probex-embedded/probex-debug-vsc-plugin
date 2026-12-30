@@ -249,7 +249,7 @@ function createSetup(context) {
     const connected=options.connected;
     const sharing=board=>!!connected && rig.request==="attach" && board?.board===connected.board &&
       board.cores.length>1 && (rig.probe??options.probe)===connected.probe.address;
-    const inUse=(board,core)=>sharing(board) && connected.aps.includes(core.ap);
+    const inUse=(board,core)=>sharing(board) && connected.coreIds.includes(core.id);
     const available=(board,core)=>boardMemoryMap(board.board,core.id).capabilities;
     function linkChoices(){
       if(!selected)return [];

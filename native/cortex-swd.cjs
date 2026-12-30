@@ -252,7 +252,6 @@ class CortexBoard extends TargetBoard {
   // Enrich published stops only. Internal stepping and passive attach never
   // request the extended register banks. Capabilities belong to this AP.
   async capture(observation,values){
-    if(this.autoPoints.size && this.autoPoints.size>this.fpb?.original.length)await this.commitFpb();
     // A DCRSR write invalidates the probe's stop ID, even for an unchanged PC.
     if(this.registersChanged){
       observation=(await this.control("status")).observation;
@@ -414,13 +413,19 @@ class CortexBoard extends TargetBoard {
     return r;
   }
   async step(pc,guard={},count=1){
-    const current=this.points.has(pc) && !this.autoPoints.has(pc);
+    const managed=this.autoPoints.has(pc);
+    const current=this.points.has(pc) && !managed;
     if(current)await this.point(pc,false);
     try{
       const result=await this.control("step",{...guard,steps:count});
       if(result.stepped!=null && result.stepped!==count)throw pxText.error("停机位置已改变，单步已中止");
       return result.observation;
-    }finally{if(current)await this.point(pc,true)}
+    }finally{
+      if(current)await this.point(pc,true);
+      // Runtime rearm can move a comparator even below FPB capacity.
+      // Commit before F5 continues, including steps with no published stop.
+      else if(managed)await this.commitFpb();
+    }
   }
   async comparator(watch,address,enable,options={}){
     const key=(watch?"wp":"bp")+":"+address;
@@ -514,9 +519,11 @@ class CortexBoard extends TargetBoard {
     const values=this.fpbValues(ctrl,sites);
     const current=values.size?await this.exact(original.map((_,i)=>0xe0002008+4*i)):[];
     const installed=current.map((v,i)=>!(original[i]&1) && values.has(v)?v:null);
-    if(JSON.stringify(this.fpb.installed)===JSON.stringify(installed) && this.fpb.sites.length===sites.length)return;
-    this.fpb={...this.fpb,installed,sites};
-    await this.target.fpbState.update(this.fpbKey,sites.length?this.fpb:undefined);
+    if(JSON.stringify(this.fpb.installed)===JSON.stringify(installed) &&
+       this.fpb.sites.length===sites.length && sites.every(pc=>this.fpb.sites.includes(pc)))return;
+    const next={...this.fpb,installed,sites};
+    await this.target.fpbState.update(this.fpbKey,sites.length?next:undefined);
+    this.fpb=next;
   }
   // Match probex_cortex::programmer::fpb_encoding.
   fpbValues(ctrl,sites){
@@ -575,7 +582,9 @@ class CortexBoard extends TargetBoard {
   }
   async installPoints(rounds){
     const errors=new Map(),t=this.target;
-    const limit=(this.nativeCaps?.actions & (1<<16))?this.nativeCaps.max_points:0;
+    // The runtime's grouped install requires an APv2 route, even on probes
+    // advertising group support for other targets.
+    const limit=this.connection.apv2 && (this.nativeCaps?.actions & (1<<16))?this.nativeCaps.max_points:0;
     const fresh=[...new Set(rounds.flat())].filter(pc=>!this.points.has(pc));
     if(fresh.length)await this.beginFpb(fresh);
     // Keep source priority order and split only at loader or capability boundaries.
@@ -588,8 +597,7 @@ class CortexBoard extends TargetBoard {
       if(group.length>1){
         try{
           this.runtimePoints=true;
-          const {installed}=await this.client.call("breakpoints",{action:"set_bp",kind:"auto",
-            device:t.plan.chip,ap:this.ap,address:hex(group[0]),group});
+          const {installed}=await this.installAuto(group[0],{device:t.plan.chip,ap:this.ap,group});
           if(!group.every(pc=>installed?.includes(pc)))throw Error(pxText("Flash 断点操作未完成"));
           for(const pc of group){this.autoPoints.add(pc);this.points.add(pc)}
           continue;
