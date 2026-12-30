@@ -40,7 +40,7 @@ jobs:
           curl -fsSL --retry 3 "https://update.code.visualstudio.com/latest/$DOWNLOAD/stable" -o vscode.archive
           case "$PLATFORM" in
             linux-*) tar -xzf vscode.archive; cli=./VSCode-linux-x64/bin/code ;;
-            win32-*) mkdir vscode; tar -xf vscode.archive -C vscode; cli=./vscode/bin/code.cmd ;;
+            win32-*) python -m zipfile -e vscode.archive vscode; cli=./vscode/bin/code.cmd ;;
             darwin-*) ditto -x -k vscode.archive .; cli="./Visual Studio Code.app/Contents/Resources/app/bin/code" ;;
           esac
           args=(--user-data-dir "$PWD/profile" --extensions-dir "$PWD/extensions")
