@@ -1,6 +1,11 @@
 name: Verify Marketplace installation
 on:
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: 'Platforms to verify (comma separated)'
+        default: linux-x64,win32-x64,darwin-x64,darwin-arm64
+        type: string
 permissions:
   contents: read
 
@@ -18,9 +23,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
+        if: contains(inputs.platforms, matrix.platform)
         with:
           persist-credentials: false
-      - name: Install the tagged version from the public gallery in a clean VS Code profile
+      - name: Install the repository version from the public gallery in a clean VS Code profile
+        if: contains(inputs.platforms, matrix.platform)
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -28,12 +35,12 @@ jobs:
         run: |
           set -euo pipefail
           extension=$(node -p 'const p=require("./package.json"); p.publisher+"."+p.name+"@"+p.version')
-          test "$GITHUB_REF" = "refs/tags/v${extension##*@}"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v${extension##*@}"; fi
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 3 "https://update.code.visualstudio.com/latest/$DOWNLOAD/stable" -o vscode.archive
           case "$PLATFORM" in
             linux-*) tar -xzf vscode.archive; cli=./VSCode-linux-x64/bin/code ;;
-            win32-*) unzip -q vscode.archive -d vscode; cli=./vscode/bin/code ;;
+            win32-*) mkdir vscode; tar -xf vscode.archive -C vscode; cli=./vscode/bin/code.cmd ;;
             darwin-*) ditto -x -k vscode.archive .; cli="./Visual Studio Code.app/Contents/Resources/app/bin/code" ;;
           esac
           args=(--user-data-dir "$PWD/profile" --extensions-dir "$PWD/extensions")
