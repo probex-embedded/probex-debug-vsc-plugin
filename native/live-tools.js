@@ -379,7 +379,7 @@ window.liveTools = (() => {
       ["SEGGER RTT",rtt.peek?pxText("只读预览"):rtt.ready?pxText("终端"):pxText("控制块"),rtt.ready?
         pxText("接收 {0} B · 发送 {1} B",rtt.rx,rtt.tx):pxText.value(rtt,"status")],
       [pxText("周期采样"),(capture?.command?capture.command+" · ":"")+sampleVariables.length+pxText(" 个通道"),capture?
-        p.captures+pxText(" 窗 · ")+p.samples+pxText(" 组 · ")+capture.hz+pxText(" Hz · 迟到 ")+p.lateFrames+pxText(" 帧"):
+        p.captures+pxText(" 窗 · ")+p.samples+pxText(" 组 · ")+(capture.hz??"—")+pxText(" Hz · 迟到 ")+p.lateFrames+pxText(" 帧"):
         sampleVariables.length?pxText("未采集"):activeTarget.sampleCandidateCount===0?pxText("当前 ELF 中没有可采样的变量"):pxText("未选择通道")]
     ];
     const meta=[activeTarget.probe.name,activeTarget.link+" "+p.clockMHz+" MHz",activeTarget.access].join(" · ");

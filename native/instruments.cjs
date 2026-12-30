@@ -142,18 +142,29 @@ class Instruments {
   get streamingScope(){
     const a=this.adapter,t=this.target;
     if(!this.window?.continuous)return false;
-    // APv2 STRICT_DUMP uses full 4 KiB slots. At slower rates a slot can
-    // outlast the next live read. Use finite blocks only in that case.
+    // A full APv2 slot can outlast the next live read. In-band RTT can
+    // share the stream at a frame boundary without a separate host read.
     const slot=Math.floor(4096/(8+this.window.bytes));
+    const inBand=this.monitoredApv2Rtt && this.rttTerminalReady;
     const supported=t.apv2Paced && t.connection.transport==="swd" &&
-      (!this.sharedCapture || slot/this.window.rate<=0.05) || t.rvSampling?.periodic;
+      (!this.sharedCapture || slot/this.window.rate<=0.05 || inBand) ||
+      t.rvSampling?.periodic;
     return supported && !a.frame && !a.board.points?.size &&
       !a.dataPoints?.active?.size && (!this.traceActive || this.traceRoute && this.busCapable) && !(a.board.link?.ports?.size>1);
+  }
+  get rttTerminalReady(){
+    const {rtt}=this.data;
+    return rtt.streaming && rtt.ready && rtt.up && rtt.upChannel!=null && !this.mappedRtt;
+  }
+  get monitoredApv2Rtt(){
+    const t=this.target;
+    return t.connection?.transport==="swd" && t.connection.apv2 && t.apv2PacedRtt && t.apv2FrameService &&
+      this.adapter.session.phase==="running" && (t.apv2MinTick==null || this.busCapable);
   }
   get busCapable(){
     const w=this.window,t=this.target;
     if(!w || this.adapter.session.phase!=="running")return false;
-    const us=1e6/w.rate,words=w.bytes/4;
+    const us=Math.round(1e6/w.rate),words=w.bytes/4;
     if(t.connection?.transport==="swd")
       return t.apv2MinTick>0 && words<=4 && us%words===0 && us/words>=t.apv2MinTick;
     return t.connection?.transport==="jtag" && t.rvSampling?.busService &&
@@ -181,19 +192,17 @@ class Instruments {
   get pacedRtt(){
     const {rtt}=this.data,t=this.target,w=this.window;
     if(!this.streamingScope)return;
-    const terminal=rtt.streaming && rtt.ready && rtt.up && rtt.upChannel!=null && !this.mappedRtt;
+    const terminal=this.rttTerminalReady;
     if(this.busCapable && (terminal || !rtt.streaming || this.traceRoute)){
       const rx=this.traceRoute?{control_addr:this.traceRoute.control_addr,channel:this.traceRoute.channel}:
         terminal && {control_addr:rtt.address,channel:rtt.upChannel};
       return {...(rx || {memory_only:true,control_addr:0,channel:0}),monitor:true,reads:this.busReads()};
     }
     if(!terminal)return;
-    const period=1e6/w.rate,route={control_addr:rtt.address,channel:rtt.upChannel};
-    if(t.apv2PacedRtt && t.clock===30 && w.bytes===4 && period<=100){
-      if(t.apv2FrameService && period>=5 && this.adapter.session.phase==="running")
-        return {...route,monitor:true};
-      if(period>=33)return route;
-    }
+    const period=Math.round(1e6/w.rate),route={control_addr:rtt.address,channel:rtt.upChannel};
+    if(this.monitoredApv2Rtt)return {...route,monitor:true};
+    // The original unmonitored interleave only supports this timer range.
+    if(t.apv2PacedRtt && t.clock===30 && w.bytes===4 && period>=33 && period<=100)return route;
     if(t.rvSampling?.regionRtt && t.connection.transport==="jtag"){
       const fixed=t.rvSampling.frameRtt && w.bytes===4 && period<1000 &&
         Number.isInteger(t.clock*period) && t.clock*period<=8192;
@@ -530,6 +539,11 @@ class Instruments {
     const display=count===window.count?window:
       (window.short??={...window,count,tail:undefined,frameEnds:[],received:0});
     const scope_rtt=stream?this.pacedRtt:undefined;
+    const period=Math.round(1e6/rate);
+    const monitorOnly=this.monitoredApv2Rtt && scope_rtt?.monitor && !scope_rtt.reads;
+    // Allow the pending tagged RTT completion to arrive before polling halt
+    // out of band, including at slow group periods.
+    const statusInterval=monitorOnly?Math.max(200,100+5*period/1000):200;
     const routeKey=JSON.stringify(scope_rtt);
     if(window.producer && (!stream || window.routeKey!==routeKey)){
       const error=await this.drainScope(window);
@@ -537,7 +551,10 @@ class Instruments {
     }
     if(this.window!==window)return false;
     if(stream)this.draining=undefined;
-    if(!window.producer)window.deadlineCounted=false;
+    if(!window.producer){
+      window.deadlineCounted=false;
+      if(monitorOnly)window.nextStatus=Date.now()+statusInterval;
+    }
     window.producer=stream;
     if(stream){
       this.board.client.scopeOwner=this;
@@ -545,7 +562,7 @@ class Instruments {
       window.traceSink=scope_rtt && this.traceRoute?.push;
     }
     const res=await this.board.client.call("periodic_dump",{
-      regions,sample_count:count,period_us:1e6/rate,
+      regions,sample_count:count,period_us:period,
       ...(stream && {scope_stream:true,scope_rtt}),
       // Let STRICT_DUMP choose a frame that fits its negotiated payload and ring.
       samples_per_frame:this.target.connection?.apv2?0:
@@ -560,8 +577,8 @@ class Instruments {
     if(stream){
       // A fresh in-band core report replaces the separate status poll.
       // A halt still goes through wait_stop and the normal DAP stop path.
-      if(scope_rtt?.monitor && res.captured_sets && typeof res.scope_halted==="boolean")
-        window.nextStatus=res.scope_halted?0:Date.now()+200;
+      if(scope_rtt?.monitor && typeof res.scope_halted==="boolean")
+        window.nextStatus=res.scope_halted?0:Date.now()+statusInterval;
       if(res.scope_memory){
         const reads=scope_rtt.reads,data=Buffer.from(res.scope_memory,"base64");
         if(reads.reduce((n,r)=>n+r.bytes,0)!==data.length)throw Error("Incomplete RAM service response");

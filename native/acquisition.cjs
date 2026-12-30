@@ -55,7 +55,7 @@ function waveform(result,window,id,variables) {
   if((result.strict!==true && result.timing!=="probe_ticks") || result.captured_sets!==count || result.preview_truncated ||
       !Array.isArray(result.samples) || result.samples.length!==count ||
       !Number.isFinite(result.probe_cpu_hz) || result.probe_cpu_hz<=0 ||
-      !Number.isFinite(result.achieved_hz) || result.achieved_hz<=0 ||
+      (count>1 && (!Number.isFinite(result.achieved_hz) || result.achieved_hz<=0)) ||
       !Number.isInteger(result.late_frames) || result.late_frames<0)
     throw Error(pxText("探针没有返回完整的定时采样窗口"));
   const channels=variables.map(v=>v.name);
@@ -112,7 +112,7 @@ function* streamWindows(block,window){
   if(first!==(window.received??0))throw pxText.error("采样时序或通道数据不完整");
   // Close a short window at a wire handoff. Never interpolate across a gap.
   if(block.service_breaks?.length){
-    let frame=0,row=0,origin=window.streamOrigin;
+    let frame=0,row=0,origin=window.streamOrigin??block.first_origin;
     for(const [limit,next] of [...block.service_breaks,[block.frame_sets.length,null]]){
       if(!Number.isInteger(limit) || limit<frame || limit>block.frame_sets.length)
         throw pxText.error("采样时序或通道数据不完整");
@@ -124,7 +124,7 @@ function* streamWindows(block,window){
       }
       if(next!=null){
         const pending=(window.tail?.length??0)/stride;
-        if(pending>=2){
+        if(pending>0){
           yield* contiguousWindows({...window,count:pending},raw.subarray(0,0),hz,
             first+row,[],origin,block.arch);
         }
@@ -188,7 +188,7 @@ function* contiguousWindows(window,raw,hz,first,frameSets,epoch,arch){
     yield {arch,strict:true,captured_sets:count,probe_cpu_hz:hz,late_frames:0,
       frames,deadline_origin_cycles:Number(due),max_phase_error_us:worst*1e6/hz,
       ...(arch==="arm_swd" && {max_deadline_lateness_us:worst*1e6/hz}),
-      achieved_hz:(count-1)*1e6/duration,elapsed_ms:duration/1000,samples};
+      achieved_hz:count>1?(count-1)*1e6/duration:null,elapsed_ms:duration/1000,samples};
   }
 }
 module.exports={streamWindows,requestWindow,scopeSettings,waveform,crossings,statistics};
