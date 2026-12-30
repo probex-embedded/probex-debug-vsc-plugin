@@ -1,0 +1,238 @@
+--- a/third_party/probex-backend/crates/probex-core/src/session/arm.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/arm.rs
+@@ -634,12 +634,15 @@
+         }
+         let message = if opcode == ARM_OP_STRICT_DUMP
+             && response[1] == FirmwareStatus::Timeout as u8
+-            && response.len() == 10
++            && matches!(response.len(), 10 | 14)
+         {
+             let issued = u16::from_le_bytes([response[2], response[3]]);
+             let reason = u16::from_le_bytes([response[4], response[5]]);
+             let cycles = u32::from_le_bytes(response[6..10].try_into().unwrap());
+-            format!("{context} (issued={issued}, reason={reason}, cycles={cycles})")
++            let location = if response.len() == 14 {
++                format!(", probe_pc={:#010x}", u32::from_le_bytes(response[10..14].try_into().unwrap()))
++            } else { String::new() };
++            format!("{context} (issued={issued}, reason={reason}, cycles={cycles}{location})")
+         } else {
+             context.to_string()
+         };
+--- a/third_party/probex-backend/crates/probex-core/src/session/rtt.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/rtt.rs
+@@ -336,6 +336,15 @@
+         control_block_addr: u32,
+     ) -> Result<u32, ProberError> {
+         Ok(self.rtt_header(control_block_addr)?.extent)
++    }
++
++    pub(super) fn region_rtt_route(&mut self, control: u32, channel: u8) -> Result<Vec<u8>, ProberError> {
++        if channel >= 16 || !self.interface_info.as_ref().is_some_and(|info|
++            info.capability_mask() & (1 << 68) != 0) {
++            return Err(unavailable("Shared region RTT is unavailable"));
++        }
++        let route = self.take_rtt_route(control, channel, false)?;
++        Ok(route.request(RTT_READ_UP_SBA, channel, 64, &[]))
+     }
+ 
+     fn take_rtt_route(
+--- a/third_party/probex-backend/crates/probex-core/src/session/capture.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/capture.rs
+@@ -179,7 +179,14 @@
+         req: &RegionDumpRequest,
+         mut deliver: impl FnMut(Vec<u8>, &CaptureReport) -> Result<bool, ProberError>,
+     ) -> Result<CaptureReport, ProberError> {
+-        let payload = req.encode_for(true)?;
++        self.capture_region_stream(req, None, |packet, report, _, _| deliver(packet, report))
++    }
++
++    pub fn capture_region_stream(
++        &mut self, req: &RegionDumpRequest, rtt: Option<(u32,u8,bool)>,
++        mut deliver: impl FnMut(Vec<u8>, &CaptureReport, &[u8], bool) -> Result<bool, ProberError>,
++    ) -> Result<CaptureReport, ProberError> {
++        let mut payload = req.encode_for(true)?;
+         let mut width = 0;
+         for region in &req.regions {
+             if region.access_size != 4
+@@ -202,19 +209,40 @@
+             ));
+         }
+         self.dm_info()?;
++        if let Some((control,channel,monitor)) = rtt {
++            let route = self.region_rtt_route(control,channel)?;
++            payload[2] = 1;
++            payload[3] = u8::from(monitor);
++            payload.extend_from_slice(&route[1..]);
++        }
+         let start = Instant::now();
+         let mut report = CaptureReport::default();
+         let mut failure = None;
+-        self.transport.capture_regions(&payload, &mut |packet| {
++        self.transport.capture_regions(&payload, &mut |mut packet| {
+             let more = packet.get(1).is_some_and(|f| f & 8 != 0);
+             let mut keep = false;
+             if failure.is_none() {
++                let mut bytes = Vec::new();
++                let mut halted = false;
++                if rtt.is_some() && packet.get(6..8) == Some(&[crate::OP_PERIODIC_REGION_DUMP,0]) {
++                    let end = 28 + 8 + width as usize;
++                    let suffix = packet.get(end..).unwrap_or_default();
++                    if suffix.len() < 2 || suffix.len() > 66 ||
++                        usize::from(u16::from_le_bytes([suffix[0],suffix[1]]) & 0x7fff) != suffix.len()-2 {
++                        failure = Some(ProberError::Protocol("Invalid region RTT suffix".into()));
++                        report.cancel_requested_at = Some(report.samples);
++                        return false;
++                    }
++                    halted = suffix[1] & 0x80 != 0;
++                    bytes.extend_from_slice(&suffix[2..]);
++                    packet.truncate(end);
++                }
+                 failure = report
+                     .accept_regions(&packet, req.sample_count, req.regions.len() as u16, width)
+                     .err();
+                 // Preserve terminal firmware diagnostics for packet file writers.
+                 if failure.is_none() || matches!(failure, Some(ProberError::FirmwareError { .. })) {
+-                    match deliver(packet, &report) {
++                    match deliver(packet, &report, &bytes, halted) {
+                         Ok(value) => keep = value,
+                         Err(e) => failure = Some(e),
+                     }
+--- a/crates/probex-runtime/src/engine/mod.rs
++++ b/crates/probex-runtime/src/engine/mod.rs
+@@ -831,7 +831,8 @@
+     },
+     RegionCapture {
+         request: probex_core::RegionDumpRequest,
+-        sink: Box<dyn FnMut(Vec<u8>, u32, bool) -> bool + Send>,
++        rtt: Option<(u32,u8,bool)>,
++        sink: Box<dyn FnMut(Vec<u8>, u32, bool, &[u8], bool) -> bool + Send>,
+         respond_to: extensions::Resp<()>,
+     },
+     ArmContinuousCapture {
+--- a/crates/probex-runtime/src/engine/extensions.rs
++++ b/crates/probex-runtime/src/engine/extensions.rs
+@@ -917,13 +917,13 @@
+                 let _ = respond_to.send(res);
+                 None
+             }
+-            EngineCommand::RegionCapture { request, mut sink, respond_to } => {
++            EngineCommand::RegionCapture { request, rtt, mut sink, respond_to } => {
+                 // capture_region_packets validates sequence, width and the final CANCEL offset.
+-                let result = self.core_session.capture_region_packets(&request, |packet, report| {
++                let result = self.core_session.capture_region_stream(&request, rtt, |packet, report, bytes, halted| {
+                     if packet[6] != probex_core::OP_PERIODIC_REGION_DUMP || packet[7] != 0 {
+                         return Ok(false);
+                     }
+-                    Ok(sink(packet, report.probe_cpu_hz, report.late_frames != 0))
++                    Ok(sink(packet, report.probe_cpu_hz, report.late_frames != 0, bytes, halted))
+                 }).map(|_| ()).map_err(SessionError::from);
+                 let _ = respond_to.send(result);
+                 None
+--- a/crates/probex-runtime/src/runtime_ext.rs
++++ b/crates/probex-runtime/src/runtime_ext.rs
+@@ -2810,12 +2810,14 @@
+     pub fn region_capture(
+         &self, session: SessionId, request: RegionDumpRequest,
+         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+-        mut sink: impl FnMut(Vec<u8>, u32, bool) -> bool + Send + 'static,
++        rtt: Option<(u32,u8,bool)>,
++        mut sink: impl FnMut(Vec<u8>, u32, bool, &[u8], bool) -> bool + Send + 'static,
+     ) -> Result<(), ClientError> {
+         self.continuous_command(session, stop.clone(), |respond_to| EngineCommand::RegionCapture {
+             request,
+-            sink: Box::new(move |packet, hz, late| {
+-                sink(packet, hz, late) && !stop.load(Ordering::Acquire)
++            rtt,
++            sink: Box::new(move |packet, hz, late, bytes, halted| {
++                sink(packet, hz, late, bytes, halted) && !stop.load(Ordering::Acquire)
+             }),
+             respond_to,
+         })
+--- a/crates/probex-mcp/src/tools/flash_monitor.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor.rs
+@@ -118,7 +118,7 @@
+                     "scope_stream": {"type":"boolean"},
+                     "scope_stop": {"type":"boolean"},
+                     "scope_rtt": {"type":"object","required":["control_addr","channel"],
+-                        "properties":{"control_addr":{"type":"integer"},"channel":{"type":"integer"}}},
++                        "properties":{"control_addr":{"type":"integer"},"channel":{"type":"integer"},"monitor":{"type":"boolean"}}},
+                     "samples_per_frame": { "type": "integer", "default": 0 },
+                     "strict": { "type": "boolean", "default": false },
+                     "ap": { "type": "integer" },
+--- a/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
+@@ -83,7 +83,12 @@
+         TargetArch::Riscv => {
+             if args["scope_stream"] == true && strict {
+                 return super::scope::read(ctx, session_id, clock_hz, period_us,
+-                    super::scope::Route::Rv(sample_regions, samples_per_frame));
++                    super::scope::Route::Rv(sample_regions, samples_per_frame,
++                        args.get("scope_rtt").map(|value| {
++                            serde_json::from_value::<probex_core::ArmCaptureRtt>(value.clone())
++                                .map(|cfg| (cfg.control_addr,cfg.channel,value["monitor"] == true))
++                                .map_err(|_| ToolError::invalid_params("Invalid scope RTT configuration"))
++                        }).transpose()?));
+             }
+             let frames = ctx
+                 .client
+--- a/crates/probex-mcp/src/tools/flash_monitor/scope.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/scope.rs
+@@ -16,12 +16,13 @@
+ #[derive(Clone, PartialEq)]
+ pub(super) enum Route {
+     Arm(u8, u64, ArmPeriodicRegion, Option<(u32, u8)>),
+-    Rv(Vec<SampleRegion>, u16),
++    Rv(Vec<SampleRegion>, u16, Option<(u32,u8,bool)>),
+ }
+ #[derive(Default)]
+ struct Buffer {
+     data: Vec<u8>,
+     rtt: Vec<u8>,
++    halted: bool,
+     frames: Vec<usize>,
+     hz: u32,
+     origin: Option<u64>,
+@@ -156,7 +157,7 @@
+                             true
+                         },
+                     ),
+-                    Route::Rv(regions, samples_per_frame) => {
++                    Route::Rv(regions, samples_per_frame, rtt) => {
+                         let request = RegionDumpRequest {
+                             regions,
+                             samples_per_frame,
+@@ -164,8 +165,10 @@
+                             sample_count: 0,
+                         };
+                         let width = request.record_bytes();
+-                        client.region_capture(session, request, cancel, move |packet, hz, late| {
++                        client.region_capture(session, request, cancel, rtt, move |packet, hz, late, bytes, halted| {
+                             let mut b = sink.lock().unwrap();
++                            b.rtt.extend_from_slice(bytes);
++                            b.halted |= halted;
+                             if late {
+                                 b.error = Some("Invalid or late RISC-V capture frame".into());
+                                 return false;
+@@ -194,7 +197,7 @@
+         });
+     }
+     let scope = ctx.scope.as_ref().unwrap();
+-    let (bytes, frames, first, origin, hz, rtt) = {
++    let (bytes, frames, first, origin, hz, rtt, halted) = {
+         let mut b = scope
+             .buffer
+             .lock()
+@@ -207,10 +210,10 @@
+         let first = b.first;
+         let frames = std::mem::take(&mut b.frames);
+         b.first += frames.iter().sum::<usize>() as u64;
+-        (std::mem::take(&mut b.data), frames, first, b.origin, b.hz, std::mem::take(&mut b.rtt))
++        (std::mem::take(&mut b.data), frames, first, b.origin, b.hz, std::mem::take(&mut b.rtt), b.halted)
+     };
+     Ok(json!({"session_id":session.0,"arch":arch,"samples":[],
+  "captured_sets":frames.iter().sum::<usize>(),"probe_cpu_hz":hz,"frames":frames.len(),
+  "frame_sets":frames,"first_set":first,"origin":origin.map(|n|n.to_string()),
+- "achieved_hz":1e6/period as f64,"started":started,"scope_rtt":parse::encode_base64(&rtt),"scope_data":parse::encode_base64(&bytes)}))
+-}
++ "achieved_hz":1e6/period as f64,"started":started,"scope_halted":halted,"scope_rtt":parse::encode_base64(&rtt),"scope_data":parse::encode_base64(&bytes)}))
++}

@@ -15,9 +15,9 @@ function configureWatch(target,names,interval=target.watchInterval??250){
 
 // Reuse the last acquired row only for this same poll. A held/stale display
 // or a window acquired before the observations began is not a measurement.
-async function observe(board,target,watch,frame,paused=false){
+async function observe(board,target,watch,frame,paused=false,beforeRead,readSample){
   if(!watch.variables.length)throw Error(pxText("请先添加观察变量"));
-  const fromScope=new Map();
+  const fromScope=new Map(),rawRows=new Set();
   if(!paused && frame?.rows.length)frame.channels.forEach((name,i)=>{
     const v=watch.variables.find(v=>v.name===name);
     if(v && !v.haltOnly && v.address===Number(frame.addresses[i]) && v.type===frame.types[i]){
@@ -25,10 +25,16 @@ async function observe(board,target,watch,frame,paused=false){
       if(n!=null)fromScope.set(name,n);
     }
   });
+  if(!paused && readSample)for(const v of watch.variables){
+    if(v.haltOnly)continue;
+    const raw=readSample(v.address,v.size);
+    if(raw){fromScope.set(v.name,scalar(raw,v));rawRows.add(v.name)}
+  }
   const measured=new Map();
   const cpu=paused && target.plan?.machine!==40;
   const missing=watch.variables.filter(v=>(paused || !v.haltOnly) && !fromScope.has(v.name));
   if(missing.length){
+    await beforeRead?.();
     const {regions,fields,bytes}=layout(missing,target.plan,cpu);
     const reads=[];
     if(cpu){
@@ -58,7 +64,7 @@ async function observe(board,target,watch,frame,paused=false){
       changed,changes:(prev?.changes??0)+Number(changed),
       min:finite?Math.min(prev?.min??value,value):prev?.min,
       max:finite?Math.max(prev?.max??value,value):prev?.max,
-      ...(scope && {window:frame.id,point:frame.rows.length-1})};
+      ...(scope && !rawRows.has(v.name) && {window:frame.id,point:frame.rows.length-1})};
   });
   return {time,valid:true,period:watch.time?time-watch.time:undefined,rows,count:watch.count+1,error:undefined};
 }

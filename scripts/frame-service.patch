@@ -1,0 +1,264 @@
+--- a/third_party/probex-backend/crates/probex-core/src/session/arm.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/arm.rs
+@@ -228,6 +228,8 @@
+     pub control_addr: u32,
+     #[serde(default)]
+     pub channel: u8,
++    #[serde(default)]
++    pub monitor: bool,
+ }
+ 
+ impl ArmCaptureRtt {
+@@ -237,13 +239,13 @@
+                 "RTT requires an aligned control address and channel 0–15".into(),
+             ));
+         }
+-        if clock_hz != 30_000_000 || !(33..=100).contains(&period_us) {
++        let minimum = if self.monitor { 5 } else { 33 };
++        if clock_hz != 30_000_000 || !(minimum..=100).contains(&period_us) {
+             return Err(ProberError::FirmwareError {
+                 status: FirmwareStatus::Busy,
+                 tunnel: TUNNEL_ARM,
+                 opcode: ARM_OP_RTT,
+-                message: "BUSY: concurrent RTT requires 30 MHz SWD and a period of 33–100 µs"
+-                    .into(),
++                message: format!("BUSY: concurrent RTT requires 30 MHz SWD and a period of {minimum}–100 µs"),
+             });
+         }
+         Ok(())
+@@ -269,6 +271,8 @@
+     Rtt {
+         data: Vec<u8>,
+         during_capture: bool,
++        #[serde(default)]
++        halted: Option<bool>,
+     },
+ }
+ 
+@@ -297,6 +301,8 @@
+     timer_hz: u32,
+     completed: u64,
+     origin: Option<u64>,
++    allow_service: bool,
++    service_cycles: u64,
+ }
+ 
+ impl StrictArmDecoder {
+@@ -306,6 +312,8 @@
+             timer_hz: 0,
+             completed: 0,
+             origin: None,
++            allow_service: false,
++            service_cycles: 0,
+         }
+     }
+ 
+@@ -330,7 +338,7 @@
+             || bytes != self.sample_bytes
+             || first != self.completed as u16
+             || count == 0
+-            || frame[12..14] != [0, 0]
++            || (!self.allow_service && frame[12..14] != [0, 0])
+             || frame.len() != 22 + count * width
+             || self
+                 .origin
+@@ -343,6 +351,10 @@
+         self.timer_hz = hz;
+         self.origin = Some(origin);
+         let period_cycles = u64::from(hz) * u64::from(period_us) / 1_000_000;
++        let idle = u64::from(u16::from_le_bytes([frame[12], frame[13]]));
++        self.service_cycles = idle.checked_mul(period_cycles)
++            .and_then(|delta| self.service_cycles.checked_add(delta))
++            .ok_or_else(|| ProberError::Protocol("ARM service time overflow".into()))?;
+         let mut samples = Vec::with_capacity(count);
+         for row in frame[22..].chunks_exact(width) {
+             let actual = u64::from_le_bytes(row[..8].try_into().unwrap());
+@@ -350,6 +362,7 @@
+                 .completed
+                 .checked_mul(period_cycles)
+                 .and_then(|offset| origin.checked_add(offset))
++                .and_then(|due| due.checked_add(self.service_cycles))
+                 .ok_or_else(|| ProberError::Protocol("ARM strict deadline overflow".into()))?;
+             if period_cycles == 0
+                 || !(deadline..=deadline.saturating_add(period_cycles / 20)).contains(&actual)
+@@ -1720,6 +1733,9 @@
+ 
+         self.require_initialized()?;
+         if let Some(config) = rtt {
++            if config.monitor && apv2_base.is_none() {
++                return Err(ProberError::Protocol("Monitor requires routed SWD".into()));
++            }
+             config.validate(clock_hz, period_us)?;
+         }
+         if region.address & 3 != 0
+@@ -1738,13 +1754,16 @@
+                 let mut request = paced_rtt_request(clock_hz, ap, config);
+                 if let Some(base) = apv2_base {
+                     request[11] = 0;
+-                    request[12] |= 0x40;
++                    request[12] |= 0x40 | if config.monitor { 0x10 } else { 0 };
+                     request.extend_from_slice(&base.to_le_bytes());
+                 }
+                 request
+             })
+             .unwrap_or_default();
+         let mut decoder = StrictArmDecoder::new(&regions);
++        let monitor = rtt.is_some_and(|cfg| cfg.monitor);
++        decoder.allow_service = monitor && period_us < 33;
++        let mut next_service = 0;
+         let failure = RefCell::new(None);
+         let mut stopped = false;
+         let consumer_stopped = Cell::new(false);
+@@ -1768,11 +1787,15 @@
+                     Ok(samples) => {
+                         if !publish.borrow_mut()(ArmCaptureEvent::Samples {
+                             timer_hz: decoder.timer_hz,
+-                            origin: decoder.origin.unwrap(),
++                            origin: decoder.origin.unwrap() + decoder.service_cycles,
+                             samples,
+                         }) {
+                             consumer_stopped.set(true);
+                         }
++                        // Rate-limit empty-ring checks by probe time, not USB frames.
++                        let elapsed = decoder.completed * u64::from(period_us);
++                        if monitor && elapsed < next_service { return false; }
++                        next_service = elapsed + 50_000;
+                         !stop_requested()
+                     }
+                     Err(error) => {
+@@ -1783,16 +1806,17 @@
+             },
+             &mut |frame, during_capture| match paced_rtt_reply(&frame) {
+                 Ok(data) => {
+-                    if data.is_empty() {
++                    if data.is_empty() && !monitor {
+                         return false;
+                     }
+                     if !publish.borrow_mut()(ArmCaptureEvent::Rtt {
++                        halted: monitor.then_some(frame[4] & 1 != 0),
+                         data: data.to_vec(),
+                         during_capture,
+                     }) {
+                         consumer_stopped.set(true);
+                     }
+-                    !stop_requested()
++                    !stop_requested() && (!monitor || data.len() == 64)
+                 }
+                 Err(error) => {
+                     failure.borrow_mut().get_or_insert(error);
+--- a/cli/src/cortex/session_features.rs
++++ b/cli/src/cortex/session_features.rs
+@@ -396,6 +396,7 @@
+                 channel,
+             } => {
+                 let rtt = probex_core::ArmCaptureRtt {
++                    monitor: false,
+                     control_addr: control_addr()?,
+                     channel: *channel,
+                 };
+--- a/crates/probex-mcp/src/tools/view_capture.rs
++++ b/crates/probex-mcp/src/tools/view_capture.rs
+@@ -241,7 +241,7 @@
+                         }
+                         ArmCaptureEvent::Rtt {
+                             data,
+-                            during_capture,
++                            during_capture, ..
+                         } => {
+                             let mut cache = cache.lock().unwrap();
+                             if during_capture {
+--- a/crates/probex-mcp/src/tools/core_mem.rs
++++ b/crates/probex-mcp/src/tools/core_mem.rs
+@@ -281,6 +281,7 @@
+                     probex_runtime::Apv2DebugRequest::PacedSupported).map_err(ToolError::from_client)?;
+                 if let probex_runtime::Apv2DebugReply::PacedSupported(bits) = reply {
+                     res["apv2_paced"] = json!(bits & 0x80 != 0);
++                    res["apv2_frame_service"] = json!(bits & 0x3a0 == 0x3a0);
+                     res["apv2_paced_rtt"] = json!(bits & 0x1a0 == 0x1a0);
+                 }
+             }
+--- a/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
+@@ -164,7 +164,7 @@
+                         super::scope::Route::Arm(ap, base, *region,
+                             args.get("scope_rtt").map(|value| {
+                                 serde_json::from_value::<probex_core::ArmCaptureRtt>(value.clone())
+-                                    .map(|cfg| (cfg.control_addr, cfg.channel))
++                                    .map(|cfg| (cfg.control_addr, cfg.channel, cfg.monitor))
+                                     .map_err(|_| ToolError::invalid_params("Invalid scope RTT configuration"))
+                             }).transpose()?));
+                 }
+--- a/crates/probex-mcp/src/tools/flash_monitor/scope.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/scope.rs
+@@ -15,7 +15,7 @@
+ 
+ #[derive(Clone, PartialEq)]
+ pub(super) enum Route {
+-    Arm(u8, u64, ArmPeriodicRegion, Option<(u32, u8)>),
++    Arm(u8, u64, ArmPeriodicRegion, Option<(u32, u8, bool)>),
+     Rv(Vec<SampleRegion>, u16, Option<(u32,u8,bool)>),
+ }
+ #[derive(Default)]
+@@ -23,6 +23,8 @@
+     data: Vec<u8>,
+     rtt: Vec<u8>,
+     halted: bool,
++    observed: bool,
++    breaks: Vec<(usize, String)>,
+     frames: Vec<usize>,
+     hz: u32,
+     origin: Option<u64>,
+@@ -123,11 +125,15 @@
+                         Some(base),
+                         region,
+                         period,
+-                        rtt.map(|(control_addr, channel)| probex_core::ArmCaptureRtt { control_addr, channel }),
++                        rtt.map(|(control_addr, channel, monitor)| probex_core::ArmCaptureRtt { control_addr, channel, monitor }),
+                         cancel,
+                         move |event| {
+-                            if let ArmCaptureEvent::Rtt { data, .. } = &event {
++                            if let ArmCaptureEvent::Rtt { data, halted, .. } = &event {
+                                 let mut b = sink.lock().unwrap();
++                                if let Some(stop) = halted {
++                                    b.observed = true;
++                                    b.halted |= *stop;
++                                }
+                                 b.rtt.extend_from_slice(data);
+                                 if b.rtt.len() > 16 * 1024 * 1024 {
+                                     b.error = Some("Scope RTT consumer overrun".into());
+@@ -141,6 +147,11 @@
+                             } = event
+                             {
+                                 let mut b = sink.lock().unwrap();
++                                if b.origin.is_some_and(|start| start != origin) {
++                                    let index = b.frames.len();
++                                    b.breaks.push((index, origin.to_string()));
++                                }
++                                b.origin = Some(origin);
+                                 if !b.reserve_frame(
+                                     samples.len(),
+                                     8 + region.bytes as usize,
+@@ -197,7 +208,7 @@
+         });
+     }
+     let scope = ctx.scope.as_ref().unwrap();
+-    let (bytes, frames, first, origin, hz, rtt, halted) = {
++    let (bytes, frames, first, origin, hz, rtt, halted, breaks) = {
+         let mut b = scope
+             .buffer
+             .lock()
+@@ -210,10 +221,12 @@
+         let first = b.first;
+         let frames = std::mem::take(&mut b.frames);
+         b.first += frames.iter().sum::<usize>() as u64;
+-        (std::mem::take(&mut b.data), frames, first, b.origin, b.hz, std::mem::take(&mut b.rtt), b.halted)
++        let observed = std::mem::take(&mut b.observed);
++        let status = (arch == "riscv" || observed || b.halted).then_some(b.halted);
++        (std::mem::take(&mut b.data), frames, first, b.origin, b.hz, std::mem::take(&mut b.rtt), status, std::mem::take(&mut b.breaks))
+     };
+     Ok(json!({"session_id":session.0,"arch":arch,"samples":[],
+  "captured_sets":frames.iter().sum::<usize>(),"probe_cpu_hz":hz,"frames":frames.len(),
+- "frame_sets":frames,"first_set":first,"origin":origin.map(|n|n.to_string()),
++ "frame_sets":frames,"service_breaks":breaks,"first_set":first,"origin":origin.map(|n|n.to_string()),
+  "achieved_hz":1e6/period as f64,"started":started,"scope_halted":halted,"scope_rtt":parse::encode_base64(&rtt),"scope_data":parse::encode_base64(&bytes)}))
+ }

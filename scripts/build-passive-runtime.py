@@ -552,6 +552,16 @@ def build(host, test, platform="linux-x64"):
                     str(ROOT / "scripts/flash-progress.patch")], cwd=work, check=True)
     subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/scope-stream.patch")], cwd=work, check=True)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
+                    str(ROOT / "scripts/shared-capture.patch")], cwd=work, check=True)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
+                    str(ROOT / "scripts/region-rtt.patch")], cwd=work, check=True)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
+                    str(ROOT / "scripts/frame-service.patch")], cwd=work, check=True)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
+                    str(ROOT / "scripts/rv-frame-service.patch")], cwd=work, check=True)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
+                    str(ROOT / "scripts/bus-service.patch")], cwd=work, check=True)
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"), CARGO_PROFILE_DEV_DEBUG="0",
                CARGO_INCREMENTAL="0", RUSTFLAGS=f"--remap-path-prefix={work}=probex-host-tools")
     env.pop("PROBEX_BUNDLE_VERSION", None)

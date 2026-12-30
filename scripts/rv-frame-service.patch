@@ -1,0 +1,126 @@
+--- a/third_party/probex-backend/crates/probex-core/src/session/capture.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/capture.rs
+@@ -184,7 +184,7 @@
+ 
+     pub fn capture_region_stream(
+         &mut self, req: &RegionDumpRequest, rtt: Option<(u32,u8,bool)>,
+-        mut deliver: impl FnMut(Vec<u8>, &CaptureReport, &[u8], bool) -> Result<bool, ProberError>,
++        mut deliver: impl FnMut(Vec<u8>, &CaptureReport, &[u8], Option<bool>) -> Result<bool, ProberError>,
+     ) -> Result<CaptureReport, ProberError> {
+         let mut payload = req.encode_for(true)?;
+         let mut width = 0;
+@@ -209,9 +209,14 @@
+             ));
+         }
+         self.dm_info()?;
++        let service = rtt.is_some() && req.period_us < 1000;
++        if service && (width != 4 || req.period_us == 0 || req.sample_count != 0 ||
++            !self.interface_info.as_ref().is_some_and(|info| info.capability_mask() & (1 << 69) != 0)) {
++            return Err(ProberError::Protocol("Fixed word RTT service unavailable".into()));
++        }
+         if let Some((control,channel,monitor)) = rtt {
+             let route = self.region_rtt_route(control,channel)?;
+-            payload[2] = 1;
++            payload[2] = if service { 2 } else { 1 };
+             payload[3] = u8::from(monitor);
+             payload.extend_from_slice(&route[1..]);
+         }
+@@ -223,17 +228,23 @@
+             let mut keep = false;
+             if failure.is_none() {
+                 let mut bytes = Vec::new();
+-                let mut halted = false;
++                let mut halted = None;
+                 if rtt.is_some() && packet.get(6..8) == Some(&[crate::OP_PERIODIC_REGION_DUMP,0]) {
+-                    let end = 28 + 8 + width as usize;
++                    let count = packet.get(20..22)
++                        .map(|v| usize::from(u16::from_le_bytes([v[0], v[1]]))).unwrap_or(0);
++                    let end = 28 + count * (8 + width as usize);
+                     let suffix = packet.get(end..).unwrap_or_default();
++                    let flags = suffix.get(1).copied().unwrap_or(0);
++                    let boundary = flags & 0x40 != 0;
+                     if suffix.len() < 2 || suffix.len() > 66 ||
+-                        usize::from(u16::from_le_bytes([suffix[0],suffix[1]]) & 0x7fff) != suffix.len()-2 {
++                        (!service && (boundary || count != 1)) ||
++                        (service && !boundary && (flags != 0 || suffix.len() != 2)) ||
++                        usize::from(u16::from_le_bytes([suffix[0],flags]) & 0x3fff) != suffix.len()-2 {
+                         failure = Some(ProberError::Protocol("Invalid region RTT suffix".into()));
+                         report.cancel_requested_at = Some(report.samples);
+                         return false;
+                     }
+-                    halted = suffix[1] & 0x80 != 0;
++                    halted = (!service || boundary).then_some(flags & 0x80 != 0);
+                     bytes.extend_from_slice(&suffix[2..]);
+                     packet.truncate(end);
+                 }
+--- a/crates/probex-runtime/src/engine/mod.rs
++++ b/crates/probex-runtime/src/engine/mod.rs
+@@ -832,7 +832,7 @@
+     RegionCapture {
+         request: probex_core::RegionDumpRequest,
+         rtt: Option<(u32,u8,bool)>,
+-        sink: Box<dyn FnMut(Vec<u8>, u32, bool, &[u8], bool) -> bool + Send>,
++        sink: Box<dyn FnMut(Vec<u8>, u32, bool, &[u8], Option<bool>) -> bool + Send>,
+         respond_to: extensions::Resp<()>,
+     },
+     ArmContinuousCapture {
+--- a/crates/probex-runtime/src/runtime_ext.rs
++++ b/crates/probex-runtime/src/runtime_ext.rs
+@@ -2811,7 +2811,7 @@
+         &self, session: SessionId, request: RegionDumpRequest,
+         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+         rtt: Option<(u32,u8,bool)>,
+-        mut sink: impl FnMut(Vec<u8>, u32, bool, &[u8], bool) -> bool + Send + 'static,
++        mut sink: impl FnMut(Vec<u8>, u32, bool, &[u8], Option<bool>) -> bool + Send + 'static,
+     ) -> Result<(), ClientError> {
+         self.continuous_command(session, stop.clone(), |respond_to| EngineCommand::RegionCapture {
+             request,
+--- a/crates/probex-mcp/src/tools/flash_monitor/scope.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/scope.rs
+@@ -176,10 +176,16 @@
+                             sample_count: 0,
+                         };
+                         let width = request.record_bytes();
++                        let service = rtt.is_some() && period < 1000;
++                        let mut after_service = false;
++                        let mut received = 0u64;
+                         client.region_capture(session, request, cancel, rtt, move |packet, hz, late, bytes, halted| {
+                             let mut b = sink.lock().unwrap();
+                             b.rtt.extend_from_slice(bytes);
+-                            b.halted |= halted;
++                            if let Some(stop) = halted {
++                                b.observed = true;
++                                b.halted |= stop;
++                            }
+                             if late {
+                                 b.error = Some("Invalid or late RISC-V capture frame".into());
+                                 return false;
+@@ -187,6 +193,19 @@
+                             // Validated V2 packet and periodic region header, same layout as Direct Watch.
+                             let rows = &packet[28..];
+                             let origin = u64::from_le_bytes(rows[..8].try_into().unwrap());
++                            if after_service {
++                                // Resume at the first physical timestamp of the next DMA train.
++                                let ticks = u64::from(hz) * u64::from(period) / 1_000_000;
++                                let Some(epoch) = origin.checked_sub(received * ticks) else {
++                                    b.error = Some("Invalid RISC-V service timestamp".into());
++                                    return false;
++                                };
++                                let index = b.frames.len();
++                                b.breaks.push((index, epoch.to_string()));
++                                b.origin = Some(epoch);
++                            }
++                            after_service = service && halted.is_some();
++                            received += (rows.len() / width) as u64;
+                             if !b.reserve_frame(rows.len() / width, width, hz, origin) {
+                                 return false;
+                             }
+@@ -222,7 +241,7 @@
+         let frames = std::mem::take(&mut b.frames);
+         b.first += frames.iter().sum::<usize>() as u64;
+         let observed = std::mem::take(&mut b.observed);
+-        let status = (arch == "riscv" || observed || b.halted).then_some(b.halted);
++        let status = (observed || b.halted).then_some(b.halted);
+         (std::mem::take(&mut b.data), frames, first, b.origin, b.hz, std::mem::take(&mut b.rtt), status, std::mem::take(&mut b.breaks))
+     };
+     Ok(json!({"session_id":session.0,"arch":arch,"samples":[],

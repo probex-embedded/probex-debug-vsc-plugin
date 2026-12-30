@@ -18,6 +18,13 @@
 - **Peripheral descriptions.** Expand a register in **Run and Debug → Peripherals** to see bit ranges and vendor descriptions in their original language. Browsing the SVD works offline and does not read the device.
 - **Keep your place.** Use **Alt+Left / Alt+Right** in disassembly to revisit addresses. After disconnecting, review the last CPU register snapshot. RTT can follow a uniquely named channel when its index changes.
 
+### Continuous sampling and live reads
+
+- On supported Cortex-M APv2 SWD and RISC-V JTAG probes, continuous sampling can share the debug port with RTT, Live Watch and memory refresh. Watching a different RAM address no longer requires restarting capture on every refresh.
+- Multi-channel traces keep each memory region separate. The oscilloscope splits the waveform at service gaps so measurements use actual probe timestamps.
+- Stopping or restarting a debug session now drains pending RTT data before changing channels or symbols. RISC-V sampling handles a 32-bit counter rollover and starts a fresh capture window when older firmware reaches its count limit.
+- ProbeX uses the capabilities advertised by the probe. Older firmware retains its existing capture modes.
+
 ### Compatibility
 
 - Cortex-M supports SWD and JTAG, including APv2 and CMSIS-Pack initialization sequences where supported. RISC-V supports JTAG and cJTAG. Availability depends on the probe firmware, target and wiring. APv2 hardware-timed sampling in this version requires SWD.
@@ -38,6 +45,13 @@
 - **SystemView 实时时间线。** 打开 **ProbeX → 时间线 → 实时采集**，无需先选保存文件，即可通过 RTT 观察任务切换和中断。命中断点时暂停取数，继续运行后接续。滚动窗口最多保留 65,536 个事件，CSV 导出当前保留的数据。需要完整回放时，请从一开始选择**录制**。
 - **外设寄存器与位域。** 在**运行和调试 → 外设**中展开寄存器，直接查看位范围和厂商原文，过滤无意义的空说明。支持离线浏览 SVD，查看说明不会触发硬件读取。
 - **保留调试上下文。** 在反汇编中用 **Alt+左方向键 / Alt+右方向键** 前后跳转。断开后可回看最后一次核寄存器快照。RTT 通道编号变化时，可按唯一通道名恢复选择。
+
+### 连续采样与实时读取
+
+- 在支持该能力的 Cortex-M APv2 SWD 和 RISC-V JTAG 探针上，连续采样可与 RTT、实时变量和内存刷新共享调试接口。查看其他 RAM 地址时，无需在每次刷新时重启采样。
+- 多通道波形按各自的内存区域解码。示波器在总线交接处拆分波形，按探针的实际时间戳测量。
+- 停止或重启调试、切换通道或符号前，插件会先接收已读出的 RTT 数据。RISC-V 连续采样支持跨越 32 位计数边界，旧固件达到计数上限时会开启新的采样窗口。
+- 插件根据探针报告的能力选择采集方式，旧固件沿用原有采集模式。
 
 ### 兼容性说明
 

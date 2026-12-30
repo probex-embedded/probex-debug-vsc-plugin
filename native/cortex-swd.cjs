@@ -301,7 +301,10 @@ class CortexBoard extends TargetBoard {
     if(!this.nativeCaps){
       const {result}=await this.client.call("core_control",{action:"native_caps"});
       this.nativeCaps=result;
+      this.target.apv2MinTick=result.apv2_min_tick_us;
       this.target.apv2Paced=result.apv2_paced===true;
+      this.target.apv2PacedRtt=result.apv2_paced_rtt===true;
+      this.target.apv2FrameService=result.apv2_frame_service===true;
       this.protocol.maxWaitMs=result.max_wait_ms;
       this.onNativeCapabilities?.(result);
     }

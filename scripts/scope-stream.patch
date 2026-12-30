@@ -1,36 +1,371 @@
---- a/third_party/probex-backend/crates/probex-core/src/session/arm.rs
-+++ b/third_party/probex-backend/crates/probex-core/src/session/arm.rs
-@@ -1695,6 +1695,21 @@
-         stop: &std::sync::atomic::AtomicBool,
-         on_event: &mut dyn FnMut(ArmCaptureEvent) -> bool,
-     ) -> Result<(), ProberError> {
-+        self.arm_continuous_capture_routed(clock_hz, ap, None, region, period_us, rtt, stop, on_event)
-+    }
-+
-+    #[allow(clippy::too_many_arguments)]
-+    pub fn arm_continuous_capture_routed(
-+        &mut self,
-+        clock_hz: u32,
-+        ap: u8,
-+        apv2_base: Option<u64>,
-+        region: ArmPeriodicRegion,
-+        period_us: u32,
-+        rtt: Option<ArmCaptureRtt>,
-+        stop: &std::sync::atomic::AtomicBool,
-+        on_event: &mut dyn FnMut(ArmCaptureEvent) -> bool,
-+    ) -> Result<(), ProberError> {
-         use std::cell::{Cell, RefCell};
-         use std::sync::atomic::Ordering;
+--- a/crates/probex-mcp/src/state.rs
++++ b/crates/probex-mcp/src/state.rs
+@@ -201,6 +201,7 @@
+     pub(crate) rv_heat: BTreeMap<u64, probex_cortex::cortex_points::BreakpointHeat>,
+     pub(crate) flash_manifests: BTreeMap<u64, FlashManifestState>,
+     pub(crate) views: crate::tools::view::Views,
++    pub(crate) scope: Option<crate::tools::flash_monitor::scope::Scope>,
+     pub(crate) rtt_streams: crate::tools::rtt_monitor::RttStreams,
+     pub(crate) cpu_trace: crate::cpu_trace::CpuTraceDecoder,
+     pub(crate) cpu_monitor: Option<crate::tools::cpu_monitor::CpuMonitor>,
+@@ -233,6 +234,7 @@
+             flash_manifests: BTreeMap::new(),
+         rv_heat: BTreeMap::new(),
+             views: Default::default(),
++            scope: None,
+             rtt_streams: Default::default(),
+             cpu_trace: Default::default(),
+             cpu_monitor: None,
+@@ -434,6 +436,7 @@
+     }
  
-@@ -1712,7 +1727,7 @@
-         }
-         let regions = [region];
-         let request =
--            Self::strict_arm_request(clock_hz, MemRoute::V1(ap), &regions, 0, period_us, 0)?;
-+            Self::strict_arm_request(clock_hz, apv2_base.map_or(MemRoute::V1(ap), MemRoute::V2), &regions, 0, period_us, 0)?;
-         let rtt_request = rtt
-             .map(|config| paced_rtt_request(clock_hz, ap, config))
-             .unwrap_or_default();
+     pub fn close_all(&mut self) {
++        self.scope = None;
+         self.views.clear();
+         self.rtt_streams.clear();
+         self.cpu_monitor = None;
+--- a/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
+@@ -75,8 +75,16 @@
+         });
+     }
+ 
++    if args["scope_stop"] == true {
++        super::scope::finish(ctx)?;
++        return Ok(json!({"session_id":sid,"arch":arch,"captured_sets":0,"achieved_hz":0,"samples":[]}));
++    }
+     match arch {
+         TargetArch::Riscv => {
++            if args["scope_stream"] == true && strict {
++                return super::scope::read(ctx, session_id, clock_hz, period_us,
++                    super::scope::Route::Rv(sample_regions, samples_per_frame));
++            }
+             let frames = ctx
+                 .client
+                 .sample_regions(
+@@ -138,7 +146,20 @@
+             let samples_u16 = u16::try_from(sample_count)
+                 .map_err(|_| ToolError::invalid_params("ARM sample_count must fit in u16"))?;
+             // Use the same verified DFP or catalog route as RTT and memory reads.
+-            let base = crate::tools::arm_dap::port(ctx, session_id, ap)?;
++            let base = match ctx.scope.as_ref().and_then(|s| s.arm_base(session_id, ap)) {
++                Some(base) => Some(base),
++                None => {
++                    super::scope::finish(ctx)?;
++                    crate::tools::arm_dap::port(ctx, session_id, ap)?
++                }
++            };
++            if args["scope_stream"] == true {
++                if let (TargetArch::ArmSwd, Some(base), [region]) = (arch, base, arm_regions.as_slice()) {
++                    return super::scope::read(ctx, session_id, clock_hz, period_us,
++                        super::scope::Route::Arm(ap, base, *region));
++                }
++                return Err(ToolError::invalid_params("Continuous capture requires a routed SWD window"));
++            }
+             let live = strict && base.is_none() && matches!(arch, TargetArch::ArmSwd)
+                 && parse::opt_bool(args, "live", false);
+             let dump = ctx
+--- /dev/null
++++ b/crates/probex-mcp/src/tools/flash_monitor/scope.rs
+@@ -0,0 +1,205 @@
++// SPDX-License-Identifier: BSD-3-Clause
++// Keep the probe producer independent of VS Code's presentation cadence.
++use super::{parse, ToolError};
++use crate::state::McpContext;
++use probex_core::{ArmCaptureEvent, ArmPeriodicRegion};
++use probex_core::{RegionDumpRequest, SampleRegion};
++use probex_proto::SessionId;
++use probex_runtime::RuntimeClient;
++use serde_json::{json, Value};
++use std::sync::{
++    atomic::{AtomicBool, Ordering},
++    Arc, Mutex,
++};
++use std::thread::{self, JoinHandle};
++
++#[derive(Clone, PartialEq)]
++pub(super) enum Route {
++    Arm(u8, u64, ArmPeriodicRegion),
++    Rv(Vec<SampleRegion>, u16),
++}
++#[derive(Default)]
++struct Buffer {
++    data: Vec<u8>,
++    frames: Vec<usize>,
++    hz: u32,
++    origin: Option<u64>,
++    first: u64,
++    error: Option<String>,
++}
++impl Buffer {
++    fn reserve_frame(&mut self, n: usize, width: usize, hz: u32, origin: u64) -> bool {
++        if self.error.is_some() {
++            return false;
++        }
++        if self.data.len() + n * width > 16 * 1024 * 1024 {
++            self.error = Some("Scope consumer overrun".into());
++            return false;
++        }
++        self.origin.get_or_insert(origin);
++        self.hz = hz;
++        self.frames.push(n);
++        true
++    }
++}
++pub(crate) struct Scope {
++    key: (SessionId, u32, u32, Route),
++    stop: Arc<AtomicBool>,
++    worker: Option<JoinHandle<()>>,
++    buffer: Arc<Mutex<Buffer>>,
++}
++fn error(msg: impl Into<String>) -> ToolError {
++    ToolError::runtime("scope", msg.into(), None)
++}
++impl Scope {
++    // Catalog route verification reads the target. Reuse it while the stream owns the port.
++    pub(super) fn arm_base(&self, session: SessionId, ap: u8) -> Option<u64> {
++        match &self.key {
++            (owner, _, _, Route::Arm(port, base, _)) if *owner == session && *port == ap => {
++                Some(*base)
++            }
++            _ => None,
++        }
++    }
++    fn close(&mut self) -> Result<(), ToolError> {
++        self.stop.store(true, Ordering::Release);
++        if let Some(worker) = self.worker.take() {
++            worker.join().map_err(|_| error("Capture worker failed"))?;
++            let mut b = self
++                .buffer
++                .lock()
++                .map_err(|_| error("Capture buffer failed"))?;
++            if let Some(e) = b.error.take() {
++                return Err(error(e));
++            }
++        }
++        Ok(())
++    }
++}
++impl Drop for Scope {
++    fn drop(&mut self) {
++        let _ = self.close();
++    }
++}
++pub(crate) fn finish(ctx: &mut McpContext) -> Result<(), ToolError> {
++    if let Some(mut scope) = ctx.scope.take() {
++        scope.close()?
++    }
++    Ok(())
++}
++pub(super) fn read(
++    ctx: &mut McpContext,
++    session: SessionId,
++    clock: u32,
++    period: u32,
++    route: Route,
++) -> Result<Value, ToolError> {
++    let key = (session, clock, period, route.clone());
++    let started = ctx.scope.as_ref().map(|s| &s.key) != Some(&key);
++    let arch = if matches!(route, Route::Rv(..)) {
++        "riscv"
++    } else {
++        "arm_swd"
++    };
++    if started {
++        finish(ctx)?;
++        let stop = Arc::new(AtomicBool::new(false));
++        let buffer = Arc::new(Mutex::new(Buffer::default()));
++        let client: RuntimeClient = ctx.client.clone();
++        let (cancel, queue) = (stop.clone(), buffer.clone());
++        let worker = thread::Builder::new()
++            .name("scope".into())
++            .spawn(move || {
++                let sink = queue.clone();
++                let result = match route {
++                    Route::Arm(ap, base, region) => client.arm_continuous_capture_routed(
++                        session,
++                        clock,
++                        ap,
++                        Some(base),
++                        region,
++                        period,
++                        None,
++                        cancel,
++                        move |event| {
++                            if let ArmCaptureEvent::Samples {
++                                timer_hz,
++                                origin,
++                                samples,
++                            } = event
++                            {
++                                let mut b = sink.lock().unwrap();
++                                if !b.reserve_frame(
++                                    samples.len(),
++                                    8 + region.bytes as usize,
++                                    timer_hz,
++                                    origin,
++                                ) {
++                                    return false;
++                                }
++                                for sample in samples {
++                                    b.data.extend_from_slice(&sample.cycles.to_le_bytes());
++                                    b.data.extend_from_slice(&sample.data);
++                                }
++                            }
++                            true
++                        },
++                    ),
++                    Route::Rv(regions, samples_per_frame) => {
++                        let request = RegionDumpRequest {
++                            regions,
++                            samples_per_frame,
++                            period_us: period,
++                            sample_count: 0,
++                        };
++                        let width = request.record_bytes();
++                        client.region_capture(session, request, cancel, move |packet, hz, late| {
++                            let mut b = sink.lock().unwrap();
++                            if late {
++                                b.error = Some("Invalid or late RISC-V capture frame".into());
++                                return false;
++                            }
++                            // Validated V2 packet and periodic region header, same layout as Direct Watch.
++                            let rows = &packet[28..];
++                            let origin = u64::from_le_bytes(rows[..8].try_into().unwrap());
++                            if !b.reserve_frame(rows.len() / width, width, hz, origin) {
++                                return false;
++                            }
++                            b.data.extend_from_slice(rows);
++                            true
++                        })
++                    }
++                };
++                if let Err(err) = result {
++                    queue.lock().unwrap().error = Some(err.to_string());
++                }
++            })
++            .map_err(|e| error(e.to_string()))?;
++        ctx.scope = Some(Scope {
++            key,
++            stop,
++            worker: Some(worker),
++            buffer,
++        });
++    }
++    let scope = ctx.scope.as_ref().unwrap();
++    let (bytes, frames, first, origin, hz) = {
++        let mut b = scope
++            .buffer
++            .lock()
++            .map_err(|_| error("Capture buffer failed"))?;
++        if b.error.is_some() || scope.worker.as_ref().is_some_and(|w| w.is_finished()) {
++            drop(b);
++            finish(ctx)?;
++            return Err(error("Capture ended unexpectedly"));
++        }
++        let first = b.first;
++        let frames = std::mem::take(&mut b.frames);
++        b.first += frames.iter().sum::<usize>() as u64;
++        (std::mem::take(&mut b.data), frames, first, b.origin, b.hz)
++    };
++    Ok(json!({"session_id":session.0,"arch":arch,"samples":[],
++ "captured_sets":frames.iter().sum::<usize>(),"probe_cpu_hz":hz,"frames":frames.len(),
++ "frame_sets":frames,"first_set":first,"origin":origin.map(|n|n.to_string()),
++ "achieved_hz":1e6/period as f64,"started":started,"scope_data":parse::encode_base64(&bytes)}))
++}
+--- a/crates/probex-mcp/src/tools/flash_monitor.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor.rs
+@@ -13,6 +13,7 @@
+ #[cfg(feature = "cortex-m")]
+ mod cortex_flash;
+ mod periodic;
++pub(crate) mod scope;
+ mod rtt;
+ 
+ pub fn specs() -> Vec<ToolSpec> {
+@@ -114,6 +115,8 @@
+                     },
+                     "period_us": { "type": "integer", "default": 1000, "description": "Interval us (0=free-running)" },
+                     "sample_count": { "type": "integer", "default": 64 },
++                    "scope_stream": {"type":"boolean"},
++                    "scope_stop": {"type":"boolean"},
+                     "samples_per_frame": { "type": "integer", "default": 0 },
+                     "strict": { "type": "boolean", "default": false },
+                     "ap": { "type": "integer" },
+--- a/crates/probex-mcp/src/tools/mod.rs
++++ b/crates/probex-mcp/src/tools/mod.rs
+@@ -308,6 +308,10 @@
+ }
+ 
+ pub fn dispatch_tool(ctx: &mut McpContext, name: &str, args: &Value) -> Result<Value, ToolError> {
++    // Drain the continuous command before another tool takes the wire.
++    if name != "probex_periodic_dump" || args["scope_stream"] != true {
++        flash_monitor::scope::finish(ctx)?;
++    }
+     let spec = enabled_tools(ctx.toolset)
+         .find(|tool| tool.name == name)
+         .ok_or_else(|| ToolError::invalid_params(format!("unknown or disabled tool '{name}'")))?;
+--- a/crates/probex-mcp/src/tools/view_capture.rs
++++ b/crates/probex-mcp/src/tools/view_capture.rs
+@@ -203,7 +203,7 @@
+                 stop,
+                 move |event| {
+                     match event {
+-                        ArmCaptureEvent::Samples { timer_hz, samples } => {
++                        ArmCaptureEvent::Samples { timer_hz, samples, .. } => {
+                             let time = probe_time.get_or_insert(ProbeTime {
+                                 origin_cycles: samples[0].cycles,
+                                 previous_cycles: None,
+--- a/crates/probex-runtime/src/engine/extensions.rs
++++ b/crates/probex-runtime/src/engine/extensions.rs
+@@ -917,7 +917,19 @@
+                 let _ = respond_to.send(res);
+                 None
+             }
++            EngineCommand::RegionCapture { request, mut sink, respond_to } => {
++                // capture_region_packets validates sequence, width and the final CANCEL offset.
++                let result = self.core_session.capture_region_packets(&request, |packet, report| {
++                    if packet[6] != probex_core::OP_PERIODIC_REGION_DUMP || packet[7] != 0 {
++                        return Ok(false);
++                    }
++                    Ok(sink(packet, report.probe_cpu_hz, report.late_frames != 0))
++                }).map(|_| ()).map_err(SessionError::from);
++                let _ = respond_to.send(result);
++                None
++            }
+             EngineCommand::ArmContinuousCapture {
++                apv2_base,
+                 clock_hz,
+                 ap,
+                 region,
+@@ -929,9 +941,10 @@
+             } => {
+                 let result = self
+                     .core_session
+-                    .arm_continuous_capture(
++                    .arm_continuous_capture_routed(
+                         clock_hz,
+                         ap,
++                        apv2_base,
+                         region,
+                         period_us,
+                         rtt,
+--- a/crates/probex-runtime/src/engine/mod.rs
++++ b/crates/probex-runtime/src/engine/mod.rs
+@@ -829,7 +829,13 @@
+         live: bool,
+         respond_to: extensions::Resp<probex_core::ArmPeriodicDumpResult>,
+     },
++    RegionCapture {
++        request: probex_core::RegionDumpRequest,
++        sink: Box<dyn FnMut(Vec<u8>, u32, bool) -> bool + Send>,
++        respond_to: extensions::Resp<()>,
++    },
+     ArmContinuousCapture {
++        apv2_base: Option<u64>,
+         clock_hz: u32,
+         ap: u8,
+         region: probex_core::ArmPeriodicRegion,
 --- a/crates/probex-runtime/src/runtime_ext.rs
 +++ b/crates/probex-runtime/src/runtime_ext.rs
 @@ -2714,8 +2714,25 @@
@@ -59,211 +394,104 @@
              let events = client.subscribe_broker_events()?;
              let started: serde_json::Value = daemon_rpc(
                  client,
-@@ -2799,6 +2816,7 @@
+@@ -2784,7 +2801,31 @@
+                 }
+             }
+         }
+-        let runtime = map_live(self, "arm_continuous_capture_with_rtt")?;
++        self.continuous_command(session, stop.clone(), |respond_to| EngineCommand::ArmContinuousCapture {
++            apv2_base, clock_hz, ap, region, period_us, rtt, stop,
++            on_event: Box::new(on_event), respond_to,
++        })
++    }
++
++    pub fn region_capture(
++        &self, session: SessionId, request: RegionDumpRequest,
++        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
++        mut sink: impl FnMut(Vec<u8>, u32, bool) -> bool + Send + 'static,
++    ) -> Result<(), ClientError> {
++        self.continuous_command(session, stop.clone(), |respond_to| EngineCommand::RegionCapture {
++            request,
++            sink: Box::new(move |packet, hz, late| {
++                sink(packet, hz, late) && !stop.load(Ordering::Acquire)
++            }),
++            respond_to,
++        })
++    }
++
++    fn continuous_command(
++        &self, session: SessionId, stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
++        command: impl FnOnce(std::sync::mpsc::SyncSender<Result<(), SessionError>>) -> EngineCommand,
++    ) -> Result<(), ClientError> {
++        let runtime = map_live(self, "continuous_capture")?;
+         let tx = {
+             let mut sessions = runtime.sessions.lock().unwrap();
+             let handle = map_err(
+@@ -2798,16 +2839,7 @@
+             handle.arm_capture_stop = Some(stop.clone());
              handle.command_tx.clone()
          };
-         let result = call_engine(&tx, |respond_to| EngineCommand::ArmContinuousCapture {
-+            apv2_base,
-             clock_hz,
-             ap,
-             region,
---- a/crates/probex-runtime/src/engine/mod.rs
-+++ b/crates/probex-runtime/src/engine/mod.rs
-@@ -830,6 +830,7 @@
-         respond_to: extensions::Resp<probex_core::ArmPeriodicDumpResult>,
+-        let result = call_engine(&tx, |respond_to| EngineCommand::ArmContinuousCapture {
+-            clock_hz,
+-            ap,
+-            region,
+-            period_us,
+-            rtt,
+-            stop,
+-            on_event: Box::new(on_event),
+-            respond_to,
+-        });
++        let result = call_engine(&tx, command);
+         if let Some(handle) = runtime.sessions.lock().unwrap().get_mut(&session) {
+             handle.arm_capture_stop = None;
+         }
+--- a/third_party/probex-backend/crates/probex-core/src/session/arm.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/arm.rs
+@@ -261,6 +261,8 @@
+ #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+ pub enum ArmCaptureEvent {
+     Samples {
++        #[serde(default)]
++        origin: u64,
+         timer_hz: u32,
+         samples: Vec<ArmPeriodicSample>,
      },
-     ArmContinuousCapture {
+@@ -1695,6 +1697,21 @@
+         stop: &std::sync::atomic::AtomicBool,
+         on_event: &mut dyn FnMut(ArmCaptureEvent) -> bool,
+     ) -> Result<(), ProberError> {
++        self.arm_continuous_capture_routed(clock_hz, ap, None, region, period_us, rtt, stop, on_event)
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub fn arm_continuous_capture_routed(
++        &mut self,
++        clock_hz: u32,
++        ap: u8,
 +        apv2_base: Option<u64>,
-         clock_hz: u32,
-         ap: u8,
-         region: probex_core::ArmPeriodicRegion,
---- a/crates/probex-runtime/src/engine/extensions.rs
-+++ b/crates/probex-runtime/src/engine/extensions.rs
-@@ -918,6 +918,7 @@
-                 None
-             }
-             EngineCommand::ArmContinuousCapture {
-+                apv2_base,
-                 clock_hz,
-                 ap,
-                 region,
-@@ -929,9 +930,10 @@
-             } => {
-                 let result = self
-                     .core_session
--                    .arm_continuous_capture(
-+                    .arm_continuous_capture_routed(
-                         clock_hz,
-                         ap,
-+                        apv2_base,
-                         region,
-                         period_us,
-                         rtt,
---- a/crates/probex-mcp/src/state.rs
-+++ b/crates/probex-mcp/src/state.rs
-@@ -201,6 +201,7 @@
-     pub(crate) rv_heat: BTreeMap<u64, probex_cortex::cortex_points::BreakpointHeat>,
-     pub(crate) flash_manifests: BTreeMap<u64, FlashManifestState>,
-     pub(crate) views: crate::tools::view::Views,
-+    pub(crate) scope: Option<crate::tools::flash_monitor::scope::Scope>,
-     pub(crate) rtt_streams: crate::tools::rtt_monitor::RttStreams,
-     pub(crate) cpu_trace: crate::cpu_trace::CpuTraceDecoder,
-     pub(crate) cpu_monitor: Option<crate::tools::cpu_monitor::CpuMonitor>,
-@@ -233,6 +234,7 @@
-             flash_manifests: BTreeMap::new(),
-         rv_heat: BTreeMap::new(),
-             views: Default::default(),
-+            scope: None,
-             rtt_streams: Default::default(),
-             cpu_trace: Default::default(),
-             cpu_monitor: None,
-@@ -434,6 +436,7 @@
-     }
++        region: ArmPeriodicRegion,
++        period_us: u32,
++        rtt: Option<ArmCaptureRtt>,
++        stop: &std::sync::atomic::AtomicBool,
++        on_event: &mut dyn FnMut(ArmCaptureEvent) -> bool,
++    ) -> Result<(), ProberError> {
+         use std::cell::{Cell, RefCell};
+         use std::sync::atomic::Ordering;
  
-     pub fn close_all(&mut self) {
-+        self.scope = None;
-         self.views.clear();
-         self.rtt_streams.clear();
-         self.cpu_monitor = None;
---- a/crates/probex-mcp/src/tools/mod.rs
-+++ b/crates/probex-mcp/src/tools/mod.rs
-@@ -308,6 +308,10 @@
- }
- 
- pub fn dispatch_tool(ctx: &mut McpContext, name: &str, args: &Value) -> Result<Value, ToolError> {
-+    // Drain the continuous command before another tool takes the wire.
-+    if name != "probex_periodic_dump" || args["scope_stream"] != true {
-+        ctx.scope = None;
-+    }
-     let spec = enabled_tools(ctx.toolset)
-         .find(|tool| tool.name == name)
-         .ok_or_else(|| ToolError::invalid_params(format!("unknown or disabled tool '{name}'")))?;
---- a/crates/probex-mcp/src/tools/flash_monitor.rs
-+++ b/crates/probex-mcp/src/tools/flash_monitor.rs
-@@ -13,6 +13,7 @@
- #[cfg(feature = "cortex-m")]
- mod cortex_flash;
- mod periodic;
-+pub(crate) mod scope;
- mod rtt;
- 
- pub fn specs() -> Vec<ToolSpec> {
-@@ -114,6 +115,8 @@
-                     },
-                     "period_us": { "type": "integer", "default": 1000, "description": "Interval us (0=free-running)" },
-                     "sample_count": { "type": "integer", "default": 64 },
-+                    "scope_stream": {"type":"boolean"},
-+                    "scope_stop": {"type":"boolean"},
-                     "samples_per_frame": { "type": "integer", "default": 0 },
-                     "strict": { "type": "boolean", "default": false },
-                     "ap": { "type": "integer" },
---- /dev/null
-+++ b/crates/probex-mcp/src/tools/flash_monitor/scope.rs
-@@ -0,0 +1,80 @@
-+// SPDX-License-Identifier: BSD-3-Clause
-+// Keep the probe producer independent of VS Code's presentation cadence.
-+use super::{parse, ToolError};
-+use probex_core::{ArmCaptureEvent, ArmPeriodicRegion};
-+use probex_proto::SessionId;
-+use probex_runtime::RuntimeClient;
-+use serde_json::{json, Value};
-+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
-+use std::thread::{self, JoinHandle};
-+
-+#[derive(Default)]
-+struct Buffer {
-+    data: Vec<u8>,
-+    frames: usize,
-+    hz: u32,
-+    error: Option<String>,
-+}
-+
-+pub(crate) struct Scope {
-+    pub(super) key: (SessionId, u8, u64, ArmPeriodicRegion, u32),
-+    stop: Arc<AtomicBool>,
-+    worker: Option<JoinHandle<()>>,
-+    buffer: Arc<Mutex<Buffer>>,
-+}
-+
-+impl Drop for Scope {
-+    fn drop(&mut self) {
-+        self.stop.store(true, Ordering::Release);
-+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
-+    }
-+}
-+
-+pub(super) fn read(ctx: &mut crate::state::McpContext, session: SessionId,
-+    clock: u32, ap: u8, base: u64, region: ArmPeriodicRegion, period: u32,
-+) -> Result<Value, ToolError> {
-+    let key = (session, ap, base, region, period);
-+    let started = ctx.scope.as_ref().map(|s| s.key) != Some(key);
-+    if started {
-+        ctx.scope = None;
-+        let stop = Arc::new(AtomicBool::new(false));
-+        let buffer = Arc::new(Mutex::new(Buffer::default()));
-+        let client: RuntimeClient = ctx.client.clone();
-+        let (cancel, queue) = (stop.clone(), buffer.clone());
-+        let worker = thread::Builder::new().name("scope".into()).spawn(move || {
-+            let sink = queue.clone();
-+            let result = client.arm_continuous_capture_routed(session, clock, ap, Some(base),
-+                region, period, None, cancel, move |event| {
-+                    if let ArmCaptureEvent::Samples { timer_hz, samples } = event {
-+                        let mut b = sink.lock().unwrap();
-+                        // Stop on consumer overrun instead of silently overwriting samples.
-+                        if b.data.len() + samples.len() * (8 + region.bytes as usize) > 16 * 1024 * 1024 {
-+                            b.error = Some("Scope consumer overrun".into());
-+                            return false;
-+                        }
-+                        b.hz = timer_hz;
-+                        b.frames += 1;
-+                        for sample in samples {
-+                            b.data.extend_from_slice(&sample.cycles.to_le_bytes());
-+                            b.data.extend_from_slice(&sample.data);
-+                        }
-+                    }
-+                    true
-+                });
-+            if let Err(err) = result {
-+                queue.lock().unwrap().error = Some(err.to_string());
-+            }
-+        }).map_err(|e| ToolError::runtime("scope", e.to_string(), None))?;
-+        ctx.scope = Some(Scope {key, stop, worker: Some(worker), buffer});
-+    }
-+    let scope = ctx.scope.as_ref().unwrap();
-+    let batch = std::mem::take(&mut *scope.buffer.lock().unwrap());
-+    if let Some(error) = batch.error {
-+        ctx.scope = None;
-+        return Err(ToolError::runtime("scope", error, None));
-+    }
-+    Ok(json!({"session_id":session.0,"arch":"arm_swd","samples":[],
-+        "captured_sets":batch.data.len() / (8 + region.bytes as usize),
-+        "probe_cpu_hz":batch.hz, "frames":batch.frames, "achieved_hz":1e6/period as f64,
-+        "started":started, "scope_data":parse::encode_base64(&batch.data)}))
-+}
---- a/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
-+++ b/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
-@@ -138,7 +138,23 @@
-             let samples_u16 = u16::try_from(sample_count)
-                 .map_err(|_| ToolError::invalid_params("ARM sample_count must fit in u16"))?;
-             // Use the same verified DFP or catalog route as RTT and memory reads.
--            let base = crate::tools::arm_dap::port(ctx, session_id, ap)?;
-+            if args["scope_stop"] == true {
-+                ctx.scope = None;
-+                return Ok(json!({"session_id":sid,"arch":"arm_swd","captured_sets":0,"achieved_hz":0,"samples":[]}));
-+            }
-+            let base = match ctx.scope.as_ref().map(|s| s.key) {
-+                Some((owner, port, base, _, _)) if owner == session_id && port == ap => Some(base),
-+                _ => {
-+                    ctx.scope = None;
-+                    crate::tools::arm_dap::port(ctx, session_id, ap)?
-+                }
-+            };
-+            if args["scope_stream"] == true {
-+                if let (TargetArch::ArmSwd, Some(base), [region]) = (arch, base, arm_regions.as_slice()) {
-+                    return super::scope::read(ctx, session_id, clock_hz, ap, base, *region, period_us);
-+                }
-+                return Err(ToolError::invalid_params("Continuous capture requires a routed SWD window"));
-+            }
-             let live = strict && base.is_none() && matches!(arch, TargetArch::ArmSwd)
-                 && parse::opt_bool(args, "live", false);
-             let dump = ctx
+@@ -1712,7 +1729,7 @@
+         }
+         let regions = [region];
+         let request =
+-            Self::strict_arm_request(clock_hz, MemRoute::V1(ap), &regions, 0, period_us, 0)?;
++            Self::strict_arm_request(clock_hz, apv2_base.map_or(MemRoute::V1(ap), MemRoute::V2), &regions, 0, period_us, 0)?;
+         let rtt_request = rtt
+             .map(|config| paced_rtt_request(clock_hz, ap, config))
+             .unwrap_or_default();
+@@ -1740,6 +1757,7 @@
+                     Ok(samples) => {
+                         if !publish.borrow_mut()(ArmCaptureEvent::Samples {
+                             timer_hz: decoder.timer_hz,
++                            origin: decoder.origin.unwrap(),
+                             samples,
+                         }) {
+                             consumer_stopped.set(true);

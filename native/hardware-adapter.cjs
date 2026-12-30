@@ -878,12 +878,18 @@ class HardwareAdapter {
         const context=this.frame && this.board.returnContext;
         // A continuous producer owns the port until STOP. Armed points and
         // stepping use bounded windows so that halt notifications still win.
-        if(!this.live.streamingScope){
-          const timeout_ms=Math.min(this.live.observeDelay??55,this.live.window?10:55);
+        // Consume the last stream frame before yielding the port. Live
+        // reads and the halt check can now use the same STOP.
+        const streaming=this.live.streamingScope;
+        if(streaming && await this.live.poll())this.onChange(this,"instruments");
+        if(!this.controlWaiting && this.live.stopPollDue!==false){
+          if(this.live.window?.producer && await this.live.drainScope())this.live.stopSample();
+          if(this.live.window)this.live.window.nextStatus=Date.now()+200;
+          const timeout_ms=streaming?1:Math.min(this.live.observeDelay??55,this.live.window?10:55);
           const r=await this.board.control("wait_stop",{timeout_ms,...(context && {context})});
           if(r.stopped)return await this.acceptStop(r.observation,r.stop_snapshot);
         }
-        if(!this.controlWaiting && await this.live.poll()) this.onChange(this,"instruments");
+        if(!streaming && !this.controlWaiting && await this.live.poll()) this.onChange(this,"instruments");
         this.schedule();
       } catch(e) {await this.recover(e)}
     }),immediate?0:this.live.window?this.live.observeDelay:Math.min(12,this.live.observeDelay??12));
@@ -1049,6 +1055,9 @@ class HardwareAdapter {
       ["pause","disconnect","terminate","restart"].includes(request.command));
   }
   async finishTrace(){
+    // Deliver the final RTT bytes while the original session and channel
+    // still own them, including a STOP already in flight from the panel.
+    await this.live.drainScope();
     if(!this.live.stopTrace)return;
     try{await this.live.stopTrace()}
     catch(error){this.event("output",{category:"stderr",output:"SystemView · "+error.message+"\n"})}
@@ -1240,6 +1249,7 @@ class HardwareAdapter {
         }
       case "disassemble":return reply(disassemble(t,a));
     }
+    if(cmd==="scopes" && s.phase==="detached")return reply({scopes:[]});
     if(!this.ready || s.phase!=="paused") throw Error(t.access+pxText(" 未暂停"));
     if(s.scene.refreshError && ["stackTrace","variables","evaluate","scopes"].includes(cmd)){
       const snapshot=await this.board.capture({stop_id:s.scene.deviceStop});
@@ -1317,6 +1327,8 @@ class HardwareAdapter {
     this.unsubscribe?.();
     this.frame=undefined;
     this.live.stop();
+    const stopError=await this.live.draining;
+    if(stopError)s.connectionError??=stopError.message;
     this.live.data.rtt.streaming=false;
     this.debugInfo=undefined;
     this.target.debugIndex?.dispose?.();

@@ -1,0 +1,214 @@
+--- a/third_party/probex-backend/crates/probex-core/src/session/arm_batch.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/arm_batch.rs
+@@ -557,19 +557,20 @@
+     }
+ 
+     /// Discover DFP wire operations. Older ARM firmware returns `None`.
+-    pub fn arm_apv2_paced(&mut self) -> Result<bool, ProberError> {
++    pub fn arm_apv2_paced(&mut self) -> Result<u16, ProberError> {
+         self.require_initialized()?;
+         let response = self.transport.exchange(TUNNEL_ARM, &[GET_DFP_CAPS, 2])?;
+         if let [GET_DFP_CAPS, status] = response.as_slice() {
+             if [FirmwareStatus::UnsupportedOpcode, FirmwareStatus::LengthMismatch,
+                 FirmwareStatus::InvalidArgument].iter().any(|s| *s as u8 == *status) {
+-                return Ok(false);
++                return Ok(0);
+             }
+         }
+         check_arm_basic(GET_DFP_CAPS, &response, 14, "APv2 timing capability query failed")?;
+         let body = &response[2..];
+-        Ok(response[0] == GET_DFP_CAPS && body.len() == 12 && body[0] == 2
+-            && body[2] & 0x80 != 0 && body[5] & 0x80 != 0)
++        Ok(if response[0] == GET_DFP_CAPS && body.len() == 12 && body[0] == 2 && body[5] & 0x80 != 0 {
++            u16::from_le_bytes([body[2], body[3]])
++        } else { 0 })
+     }
+ 
+     pub fn arm_dfp_capabilities(&mut self) -> Result<Option<ArmDfpCapabilities>, ProberError> {
+--- a/crates/probex-runtime/src/runtime_ext.rs
++++ b/crates/probex-runtime/src/runtime_ext.rs
+@@ -4022,7 +4022,7 @@
+ }
+ #[derive(Debug, serde::Serialize, serde::Deserialize)]
+ pub enum Apv2DebugReply {
+-    PacedSupported(bool),
++    PacedSupported(u16),
+     Rtt(Option<probex_core::ArmRttReply>),
+     Registers(ArmCoreRegBatchResult),
+     Receipt(ArmNativeReceipt),
+--- a/crates/probex-mcp/src/tools/core_mem.rs
++++ b/crates/probex-mcp/src/tools/core_mem.rs
+@@ -279,7 +279,10 @@
+             if let Some(base) = super::arm_dap::port(ctx, session_id, ap)? {
+                 let reply = ctx.client.arm_apv2_debug(session_id, clock_hz, base,
+                     probex_runtime::Apv2DebugRequest::PacedSupported).map_err(ToolError::from_client)?;
+-                res["apv2_paced"] = json!(matches!(reply, probex_runtime::Apv2DebugReply::PacedSupported(true)));
++                if let probex_runtime::Apv2DebugReply::PacedSupported(bits) = reply {
++                    res["apv2_paced"] = json!(bits & 0x80 != 0);
++                    res["apv2_paced_rtt"] = json!(bits & 0x1a0 == 0x1a0);
++                }
+             }
+         }
+         return Ok(json!({"session_id":sid,"arch":arch,"result":res}));
+--- a/third_party/probex-backend/crates/probex-core/src/session/arm.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/arm.rs
+@@ -1731,7 +1731,15 @@
+         let request =
+             Self::strict_arm_request(clock_hz, apv2_base.map_or(MemRoute::V1(ap), MemRoute::V2), &regions, 0, period_us, 0)?;
+         let rtt_request = rtt
+-            .map(|config| paced_rtt_request(clock_hz, ap, config))
++            .map(|config| {
++                let mut request = paced_rtt_request(clock_hz, ap, config);
++                if let Some(base) = apv2_base {
++                    request[11] = 0;
++                    request[12] |= 0x40;
++                    request.extend_from_slice(&base.to_le_bytes());
++                }
++                request
++            })
+             .unwrap_or_default();
+         let mut decoder = StrictArmDecoder::new(&regions);
+         let failure = RefCell::new(None);
+--- a/crates/probex-mcp/src/tools/mod.rs
++++ b/crates/probex-mcp/src/tools/mod.rs
+@@ -309,7 +309,7 @@
+ 
+ pub fn dispatch_tool(ctx: &mut McpContext, name: &str, args: &Value) -> Result<Value, ToolError> {
+     // Drain the continuous command before another tool takes the wire.
+-    if name != "probex_periodic_dump" || args["scope_stream"] != true {
++    if name != "probex_periodic_dump" || (args["scope_stream"] != true && args["scope_stop"] != true) {
+         flash_monitor::scope::finish(ctx)?;
+     }
+     let spec = enabled_tools(ctx.toolset)
+--- a/crates/probex-mcp/src/tools/flash_monitor.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor.rs
+@@ -117,6 +117,8 @@
+                     "sample_count": { "type": "integer", "default": 64 },
+                     "scope_stream": {"type":"boolean"},
+                     "scope_stop": {"type":"boolean"},
++                    "scope_rtt": {"type":"object","required":["control_addr","channel"],
++                        "properties":{"control_addr":{"type":"integer"},"channel":{"type":"integer"}}},
+                     "samples_per_frame": { "type": "integer", "default": 0 },
+                     "strict": { "type": "boolean", "default": false },
+                     "ap": { "type": "integer" },
+--- a/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
+@@ -76,8 +76,8 @@
+     }
+ 
+     if args["scope_stop"] == true {
+-        super::scope::finish(ctx)?;
+-        return Ok(json!({"session_id":sid,"arch":arch,"captured_sets":0,"achieved_hz":0,"samples":[]}));
++        let rtt = super::scope::finish(ctx)?;
++        return Ok(json!({"session_id":sid,"arch":arch,"scope_rtt":parse::encode_base64(&rtt),"captured_sets":0,"achieved_hz":0,"samples":[]}));
+     }
+     match arch {
+         TargetArch::Riscv => {
+@@ -156,7 +156,12 @@
+             if args["scope_stream"] == true {
+                 if let (TargetArch::ArmSwd, Some(base), [region]) = (arch, base, arm_regions.as_slice()) {
+                     return super::scope::read(ctx, session_id, clock_hz, period_us,
+-                        super::scope::Route::Arm(ap, base, *region));
++                        super::scope::Route::Arm(ap, base, *region,
++                            args.get("scope_rtt").map(|value| {
++                                serde_json::from_value::<probex_core::ArmCaptureRtt>(value.clone())
++                                    .map(|cfg| (cfg.control_addr, cfg.channel))
++                                    .map_err(|_| ToolError::invalid_params("Invalid scope RTT configuration"))
++                            }).transpose()?));
+                 }
+                 return Err(ToolError::invalid_params("Continuous capture requires a routed SWD window"));
+             }
+--- a/crates/probex-mcp/src/tools/flash_monitor/scope.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/scope.rs
+@@ -15,12 +15,13 @@
+ 
+ #[derive(Clone, PartialEq)]
+ pub(super) enum Route {
+-    Arm(u8, u64, ArmPeriodicRegion),
++    Arm(u8, u64, ArmPeriodicRegion, Option<(u32, u8)>),
+     Rv(Vec<SampleRegion>, u16),
+ }
+ #[derive(Default)]
+ struct Buffer {
+     data: Vec<u8>,
++    rtt: Vec<u8>,
+     frames: Vec<usize>,
+     hz: u32,
+     origin: Option<u64>,
+@@ -55,7 +56,7 @@
+     // Catalog route verification reads the target. Reuse it while the stream owns the port.
+     pub(super) fn arm_base(&self, session: SessionId, ap: u8) -> Option<u64> {
+         match &self.key {
+-            (owner, _, _, Route::Arm(port, base, _)) if *owner == session && *port == ap => {
++            (owner, _, _, Route::Arm(port, base, ..)) if *owner == session && *port == ap => {
+                 Some(*base)
+             }
+             _ => None,
+@@ -81,11 +82,13 @@
+         let _ = self.close();
+     }
+ }
+-pub(crate) fn finish(ctx: &mut McpContext) -> Result<(), ToolError> {
++pub(crate) fn finish(ctx: &mut McpContext) -> Result<Vec<u8>, ToolError> {
+     if let Some(mut scope) = ctx.scope.take() {
+-        scope.close()?
+-    }
+-    Ok(())
++        scope.close()?;
++        let mut b = scope.buffer.lock().map_err(|_| error("Capture buffer failed"))?;
++        return Ok(std::mem::take(&mut b.rtt));
++    }
++    Ok(Vec::new())
+ }
+ pub(super) fn read(
+     ctx: &mut McpContext,
+@@ -112,16 +115,24 @@
+             .spawn(move || {
+                 let sink = queue.clone();
+                 let result = match route {
+-                    Route::Arm(ap, base, region) => client.arm_continuous_capture_routed(
++                    Route::Arm(ap, base, region, rtt) => client.arm_continuous_capture_routed(
+                         session,
+                         clock,
+                         ap,
+                         Some(base),
+                         region,
+                         period,
+-                        None,
++                        rtt.map(|(control_addr, channel)| probex_core::ArmCaptureRtt { control_addr, channel }),
+                         cancel,
+                         move |event| {
++                            if let ArmCaptureEvent::Rtt { data, .. } = &event {
++                                let mut b = sink.lock().unwrap();
++                                b.rtt.extend_from_slice(data);
++                                if b.rtt.len() > 16 * 1024 * 1024 {
++                                    b.error = Some("Scope RTT consumer overrun".into());
++                                    return false;
++                                }
++                            }
+                             if let ArmCaptureEvent::Samples {
+                                 timer_hz,
+                                 origin,
+@@ -183,7 +194,7 @@
+         });
+     }
+     let scope = ctx.scope.as_ref().unwrap();
+-    let (bytes, frames, first, origin, hz) = {
++    let (bytes, frames, first, origin, hz, rtt) = {
+         let mut b = scope
+             .buffer
+             .lock()
+@@ -196,10 +207,10 @@
+         let first = b.first;
+         let frames = std::mem::take(&mut b.frames);
+         b.first += frames.iter().sum::<usize>() as u64;
+-        (std::mem::take(&mut b.data), frames, first, b.origin, b.hz)
++        (std::mem::take(&mut b.data), frames, first, b.origin, b.hz, std::mem::take(&mut b.rtt))
+     };
+     Ok(json!({"session_id":session.0,"arch":arch,"samples":[],
+  "captured_sets":frames.iter().sum::<usize>(),"probe_cpu_hz":hz,"frames":frames.len(),
+  "frame_sets":frames,"first_set":first,"origin":origin.map(|n|n.to_string()),
+- "achieved_hz":1e6/period as f64,"started":started,"scope_data":parse::encode_base64(&bytes)}))
+-}
++ "achieved_hz":1e6/period as f64,"started":started,"scope_rtt":parse::encode_base64(&rtt),"scope_data":parse::encode_base64(&bytes)}))
++}

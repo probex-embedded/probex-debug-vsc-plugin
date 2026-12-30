@@ -184,7 +184,7 @@ function ratePlan(target,regions) {
   const id=probe?.firmware?.profileId;
   const firmware={profileId:id===ETH?fallback:id??fallback,version:probe?.firmware?.version??probe?.version};
   const activeTransport={kind:connection?.transport==="swd"?Link.ArmSwd:connection?.transport==="cjtag"?Link.RiscvCjtag:Link.RiscvJtag,
-    clockHz:clock*1e6,rv:{dmi:target.dmi}};
+    clockHz:clock*1e6,rv:{...target.rvSampling,dmi:target.dmi}};
   const rates=scopeRatesFor({firmware,activeTransport},regions.map(r=>({addr:r.address,bytes:r.length})));
   // APv2 STRICT_DUMP uses one banked window, with an integral timer tick per word.
   let periods=rates.periods;
@@ -196,7 +196,9 @@ function ratePlan(target,regions) {
       ?periods.filter(us=>{
         if(us%words)return false;
         const tick=us/words;
-        if(clock===20 && tick>=6 || clock===30 && tick>=5)return true;
+        if(target.apv2MinTick!=null){
+          if(target.apv2MinTick>0 && tick>=target.apv2MinTick)return true;
+        }else if(clock===20 && tick>=6 || clock===30 && tick>=5)return true;
         return target.apv2Paced===true && tick>=20 && (64e6+2*hz)*100<=hz*tick*65;
       }):[];
   }

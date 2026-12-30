@@ -134,6 +134,10 @@ async function recordSystemView(a,live,file,token,progress,timeline){
   const active=()=>current() && ["attached","running"].includes(a.session.phase);
   const route=await a.enqueue(async()=>{
     if(!active() || live.mappedRtt || address==null)return;
+    if(live.window?.producer){
+      const error=await live.drainScope();
+      if(error)throw error;
+    }
     const list=await live.rttChannels();
     const up=list?.up?.filter(c=>binaryName(c.name) && Number.isInteger(c.index) && c.capacity>1)??[];
     const pair=up.find(c=>list.down?.some(d=>d.index===c.index && binaryName(d.name) && d.capacity>1));
@@ -147,8 +151,12 @@ async function recordSystemView(a,live,file,token,progress,timeline){
     if((r.accepted_bytes??r.confirmed_bytes)!==1 || r.channel!=null && r.channel!==index)
       throw pxText.error("RTT 下行返回通道或长度不匹配");
   }
+  const queued=[];
+  const take=()=>Buffer.concat(queued.splice(0));
   const receive=(stream=false)=>a.enqueue(async()=>{
     if(!active())return;
+    if(stream && queued.length)return take();
+    if(stream && live.traceRoute && live.streamingScope)return Buffer.alloc(0);
     const connection=live.target.connection;
     const push=stream && connection?.transport==="swd" && !connection.apv2;
     const res=await request({action:"read",control_addr:address,limit:Math.min(capacity,32768),format:"base64",
@@ -164,6 +172,7 @@ async function recordSystemView(a,live,file,token,progress,timeline){
     return active();
   }
   let bytes=0;
+  live.traceActive=true;
   try{
     if(paired){
       await a.enqueue(()=>active() && command(2));
@@ -191,6 +200,7 @@ async function recordSystemView(a,live,file,token,progress,timeline){
         if(started)break;
       }
     }
+    live.traceRoute={control_addr:address,channel:index,push:chunk=>queued.push(chunk)};
     while(await waitForRun()){
       const chunk=await receive(true);
       if(!chunk)continue;
@@ -202,7 +212,21 @@ async function recordSystemView(a,live,file,token,progress,timeline){
       }else await delay(4);
     }
   }finally{
-    if(live.stopTrace)await a.enqueue(()=>live.stopTrace?.());
+    try{
+      await a.enqueue(async()=>{
+        if(live.window?.traceSink)await live.drainScope();
+        delete live.traceRoute;
+        if(live.stopTrace)await live.stopTrace();
+      });
+    }finally{
+      delete live.traceRoute;
+      live.traceActive=false;
+      const tail=take();
+      if(tail.length){
+        timeline?.feed(tail,index);
+        if(file)await file.writeFile(tail);
+      }
+    }
   }
 }
 

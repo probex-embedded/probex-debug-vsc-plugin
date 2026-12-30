@@ -141,6 +141,11 @@ class ProbeClient {
   }
   async call(name,args={}) {
     if(this.closed)throw this.closed;
+    // Stop through the owner so its committed RTT tail reaches the old channel.
+    if(this.scopeOwner && !(name==="periodic_dump" && (args.scope_stream || args.scope_stop))){
+      const error=await this.scopeOwner.drainScope();
+      if(error)throw error;
+    }
     if(this.requests) {
       const key=[name,args.action].filter(Boolean).join(".");
       this.requests[key]=(this.requests[key]??0)+1;
@@ -746,7 +751,16 @@ class Board extends TargetBoard {
     }
     const capabilities={...iface.capabilities};
     const mask=iface.riscv_capability_mask_hex;
-    if(/^0x[\da-f]+$/i.test(mask) && (BigInt(mask)&CAP_MEMORY_BATCH))capabilities.memory_batch=true;
+    if(/^0x[\da-f]+$/i.test(mask)){
+      const bits=BigInt(mask);
+      if(bits&CAP_MEMORY_BATCH)capabilities.memory_batch=true;
+      // ProbeX Insight rvCapabilities: caps1 bit 3 and caps2 bits 0–6.
+      const caps2=Number(bits>>64n&0xffffffffn);
+      this.target.rvSampling={periodic:!!(bits&1n<<35n),
+        fixedWordWithRegionFallback:!!(caps2&1),fixedRegions20MHz:!!(caps2&2),
+        timerRegions20MHz:!!(caps2&4),pacedRegions:!!(caps2&8),regionRtt:!!(caps2&16),
+        frameRtt:!!(caps2&32),busService:!!(caps2&64)};
+    }
     this.protocol.capabilities=Object.keys(capabilities).filter(k=>capabilities[k]===true);
   }
   async completeAttach() {

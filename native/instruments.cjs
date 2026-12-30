@@ -6,7 +6,7 @@ const {text:pxText}=require("../prototype/i18n.js");
 const {TextDecoder}=require("node:util");
 const {hex}=require("../prototype/session.js");
 
-const {ramBus,sampleLayout,channelPlan}=require("./signals.cjs");
+const {layout,ramBus,sampleLayout,channelPlan}=require("./signals.cjs");
 const {waveform,requestWindow,streamWindows}=require("./acquisition.cjs");
 const {coherence,memoryAccess,probeAddress}=require("./memory-map.cjs");
 const {PeripheralBank}=require("./peripherals.cjs");
@@ -14,6 +14,9 @@ const {kernelFor,readTasks}=require("./rtos.cjs");
 const {configureWatch,observe,watchIntervals}=require("./live-watch.cjs");
 
 const {controlBlock,terminals,choose,peek,binaryName}=require("./rtt.cjs");
+
+const streamPollMs=20;
+const missedDeadline=e=>/missed its deadline|ARM strict periodic dump failed .*reason=[1234],|late RISC-V capture frame/i.test(e.message);
 
 // Keep the original phase. Skip missed releases instead of polling in a burst.
 function deadline(previous,interval){
@@ -132,22 +135,120 @@ class Instruments {
   }
 
   get observing(){return !!(this.pages.size || this.window || this.data.watch.active || this.data.rtt.streaming)}
+  get sharedCapture(){
+    return this.adapter.session.phase==="running" || this.pages.size>0 ||
+      this.data.watch.active || this.data.rtt.streaming || this.traceActive;
+  }
   get streamingScope(){
-    const a=this.adapter;
-    return this.window?.continuous && this.target.apv2Paced && this.target.connection.transport==="swd" &&
-      !a.frame && !a.board.points?.size && !a.dataPoints?.active?.size && !this.stopTrace &&
-      !this.pages.size && !this.data.watch.active && !this.explicitRtt && !(a.board.link?.ports?.size>1);
+    const a=this.adapter,t=this.target;
+    if(!this.window?.continuous)return false;
+    // APv2 STRICT_DUMP uses full 4 KiB slots. At slower rates a slot can
+    // outlast the next live read. Use finite blocks only in that case.
+    const slot=Math.floor(4096/(8+this.window.bytes));
+    const supported=t.apv2Paced && t.connection.transport==="swd" &&
+      (!this.sharedCapture || slot/this.window.rate<=0.05) || t.rvSampling?.periodic;
+    return supported && !a.frame && !a.board.points?.size &&
+      !a.dataPoints?.active?.size && (!this.traceActive || this.traceRoute && this.busCapable) && !(a.board.link?.ports?.size>1);
+  }
+  get busCapable(){
+    const w=this.window,t=this.target;
+    if(!w || this.adapter.session.phase!=="running")return false;
+    const us=1e6/w.rate,words=w.bytes/4;
+    if(t.connection?.transport==="swd")
+      return t.apv2MinTick>0 && words<=4 && us%words===0 && us/words>=t.apv2MinTick;
+    return t.connection?.transport==="jtag" && t.rvSampling?.busService &&
+      us<1000 && (t.rvSampling.pacedRegions || words===1 && t.clock*us<=8192);
+  }
+  // Describe only aligned RAM spans not already present in a timestamped row.
+  // Layout performs the same bank/CPU address translation as ordinary watches.
+  busReads(){
+    const plan=this.target.plan,{watch}=this.data,reads=[];
+    const add=(address,bytes)=>{
+      if(this.window.regions.some(r=>address>=r.address && address+bytes<=r.address+r.length))return;
+      if(reads.some(r=>address>=r.address && address+bytes<=r.address+r.bytes))return;
+      reads.push({address,bytes});
+    };
+    const vars=watch.active?watch.variables.filter(v=>!v.haltOnly):[];
+    if(vars.length)for(const r of layout(vars,plan).regions)add(r.address,r.length);
+    for(const {address,length} of this.pages.values()){
+      const start=address-address%4,bytes=Math.ceil((address-start+length)/4)*4;
+      const bus=ramBus(plan,start,bytes);
+      if(bus!=null && !(bus%4))add(bus,bytes);
+    }
+    return reads.length<=40 && reads.reduce((sum,r)=>sum+r.bytes,0)<=2048?reads:[];
+  }
+  // One cursor owner. Fixed-word DMA yields only between complete trains.
+  get pacedRtt(){
+    const {rtt}=this.data,t=this.target,w=this.window;
+    if(!this.streamingScope)return;
+    const terminal=rtt.streaming && rtt.ready && rtt.up && rtt.upChannel!=null && !this.mappedRtt;
+    if(this.busCapable && (terminal || !rtt.streaming || this.traceRoute)){
+      const rx=this.traceRoute?{control_addr:this.traceRoute.control_addr,channel:this.traceRoute.channel}:
+        terminal && {control_addr:rtt.address,channel:rtt.upChannel};
+      return {...(rx || {memory_only:true,control_addr:0,channel:0}),monitor:true,reads:this.busReads()};
+    }
+    if(!terminal)return;
+    const period=1e6/w.rate,route={control_addr:rtt.address,channel:rtt.upChannel};
+    if(t.apv2PacedRtt && t.clock===30 && w.bytes===4 && period<=100){
+      if(t.apv2FrameService && period>=5 && this.adapter.session.phase==="running")
+        return {...route,monitor:true};
+      if(period>=33)return route;
+    }
+    if(t.rvSampling?.regionRtt && t.connection.transport==="jtag"){
+      const fixed=t.rvSampling.frameRtt && w.bytes===4 && period<1000 &&
+        Number.isInteger(t.clock*period) && t.clock*period<=8192;
+      if(fixed || (period>=1000 && t.clock*period>=20000 && w.bytes<=64))
+        return {...route,monitor:this.adapter.session.phase==="running"};
+    }
+  }
+  sampleReader(window=this.window){
+    const row=window?.latest;
+    if(!window?.producer)return;
+    const now=Date.now(),snapshot=window.snapshot;
+    const fresh=row && now-row.time<=streamPollMs*2;
+    if(!fresh && !snapshot)return;
+    return (address,length)=>{
+      const bus=ramBus(this.target.plan,address,length);
+      if(bus==null)return;
+      let offset=0;
+      if(fresh)for(const region of window.regions){
+        const start=bus-region.address;
+        if(start>=0 && start+length<=region.length)
+          return row.data.subarray(offset+start,offset+start+length);
+        offset+=region.length;
+      }
+      if(!snapshot || now-snapshot.time>100)return;
+      offset=0;
+      for(const r of snapshot.reads){
+        const start=bus-r.address;
+        if(start>=0 && start+length<=r.bytes)
+          return snapshot.data.subarray(offset+start,offset+start+length);
+        offset+=r.bytes;
+      }
+    };
+  }
+  // Passive Attach never polls the core. Launch must also notice a BKPT or
+  // vector catch when no user breakpoint is installed.
+  get stopPollDue(){
+    if(!this.streamingScope)return true;
+    const now=Date.now(),due=this.window.nextStatus??0;
+    if(this.window.producer)return now>=due;
+    // Check now if waiting for the next shared slot would miss the halt deadline.
+    const next=Math.min(...Array.from(this.pages.values(),p=>p.next),
+      this.data.rtt.streaming && !this.pacedRtt?this.nextRtt:Infinity);
+    return now+streamPollMs>=due || (next>due && now+100>=due);
   }
   get observeDelay(){
-    // The producer runs independently. Background terminal deadlines must
-    // not spin the UI while the probe owns the SWD port.
-    if(this.streamingScope)return 20;
     const at=Date.now();
     const delays=[];
     for(const page of this.pages.values())delays.push(page.next-at);
-    if(this.window)delays.push(1);
+    if(this.streamingScope){
+      delays.push(this.window.producer?streamPollMs:1);
+      if(this.adapter.session.phase==="running" && this.window.nextStatus)delays.push(this.window.nextStatus-at);
+    }
+    else if(this.window)delays.push(1);
     if(this.data.watch.active)delays.push((this.nextWatch??at)-at);
-    if(this.data.rtt.streaming)delays.push((this.nextRtt??at)-at);
+    if(this.data.rtt.streaming && !this.pacedRtt)delays.push((this.nextRtt??at)-at);
     return Math.max(1,Math.min(...delays,2000));
   }
   // Captured once, at the producer. A later view refresh or ELF change
@@ -167,17 +268,41 @@ class Instruments {
     if(this.target.request==="attach")this.data.rtt.streaming=false;
     this.stopSample(snapshot);
   }
+  countDeadline(window,e){
+    if(!missedDeadline(e))return false;
+    if(!window.deadlineCounted)this.data.protocol.lateFrames++;
+    window.deadlineCounted=true;
+    return true;
+  }
+  async drainScope(window=this.window){
+    if(!window?.producer)return this.draining;
+    window.producer=false;
+    if(this.board.client.scopeOwner===this)delete this.board.client.scopeOwner;
+    delete window.snapshot;
+    delete window.latest;
+    this.draining=this.board.client.call("periodic_dump",{regions:window.regions,scope_stop:true})
+      .then(res=>{if(this.current())this.receiveRtt(res?.scope_rtt,window.traceSink)})
+      .catch(e=>{
+        if(this.current()){
+          this.receiveRtt(e.receipt?.scope_rtt,window.traceSink);
+          // STOP can be the first consumer of the terminal stream response.
+          if(this.countDeadline(window,e) && this.window===window && this.data.capture)
+            this.data.capture={...this.data.capture,valid:false};
+          Object.assign(this.data,pxText.field("error",e.diagnostic??e.message));
+          this.adapter.onChange?.(this.adapter,"instruments");
+        }
+        this.adapter.event?.("output",{category:"stderr",output:e.message+"\n"});
+        return e;
+      });
+    return this.draining;
+  }
   stopSample(snapshot={}) {
     this.recorder?.stop();
     const data=this.data;
     data.stream=false;
     data.busy=false;
     data.armed=null;
-    if(this.window?.producer){
-      // Queue STOP on the same port; the runtime drains the terminal receipt.
-      this.board.client.call("periodic_dump",{regions:this.window.regions,scope_stop:true})
-        .catch(e=>{if(this.current())Object.assign(data,pxText.field("error",e.diagnostic??e.message))});
-    }
+    if(this.window?.producer)this.drainScope();
     this.window=this.pendingSample=null;
     if(snapshot.ramBytes && (!data.memory || data.memory.address===data.ram && data.memory.bytes.length===snapshot.ramBytes.length)){
       const access=memoryAccess(this.target,data.ram,snapshot.ramBytes.length,true);
@@ -214,7 +339,7 @@ class Instruments {
           throw pxText.error("处理器已暂停，可读取一次或在运行后开始刷新");
         this.pages.set(view,page);
       }
-      await this.memory(address,length,view);
+      await this.memory(address,length,view,interval?this.sampleReader():null);
       if(this.pages.get(view)===page){
         view.memoryInterval=interval;
         page.next=Date.now()+interval;
@@ -222,17 +347,19 @@ class Instruments {
     }catch(e){this.stopPage(view);throw e}
   }
 
-  async memory(address,length,view=this.data) {
+  async memory(address,length,view=this.data,readSample) {
     if(!Number.isInteger(address) || address<0 || address+length>0x100000000 ||
        !Number.isInteger(length) || length<1 || length>1024)
       throw pxText.error("内存窗口支持 1–1024 字节");
     if(!this.current()) return;
     const {phase,stop}=this.adapter.session;
     try{
-      const result=await this.adapter.readMemory({memoryReference:address,count:length});
+      const sampled=readSample?.(address,length);
+      if(!sampled && this.window?.producer && await this.drainScope())this.stopSample();
+      const result=sampled?null:await this.adapter.readMemory({memoryReference:address,count:length});
       if(!this.current() || phase!==this.adapter.session.phase || stop!==this.adapter.session.stop)return;
-      const bytes=Buffer.from(result.data,"base64");
-      if(result.address==null || Number(result.address)!==address || bytes.length!==length)
+      const bytes=sampled??Buffer.from(result.data,"base64");
+      if(!sampled && (result.address==null || Number(result.address)!==address || bytes.length!==length))
         throw pxText.error("内存返回地址或长度不匹配");
       const start=address-address%4;
       const access=memoryAccess(this.target,start,Math.ceil((address-start+length)/4)*4,phase==="paused");
@@ -318,10 +445,29 @@ class Instruments {
         res.channel!=null && res.channel!==rtt.upChannel) throw pxText.error("RTT 上行返回通道或长度不匹配");
     // A SEGGER ring leaves one byte empty. Drain a saturated ring on
     // the next scheduler tick, yielding to pending debug commands first.
-    if(rtt.streaming)this.nextRtt=Date.now()+(res.bytes && res.bytes>=limit-1?10:85);
+    if(rtt.streaming){
+      const full=res.bytes && res.bytes>=limit-1;
+      this.nextRtt=Date.now()+(full?10:85);
+      // Share a nearby memory release unless the ring needs immediate draining.
+      if(!full && this.streamingScope){
+        const next=Math.min(...Array.from(this.pages.values(),page=>page.next));
+        if(next>this.nextRtt && next-this.nextRtt<=streamPollMs)this.nextRtt=next;
+      }
+    }
     if(!res.bytes) return pending;
     const bytes=Buffer.from(res.data_base64,"base64");
     if(bytes.length!==res.bytes) throw pxText.error("RTT 上行返回长度不匹配");
+    return this.receiveRtt(bytes);
+  }
+
+  receiveRtt(payload,traceSink){
+    if(!payload?.length)return false;
+    const {rtt}=this.data;
+    const bytes=Buffer.isBuffer(payload)?payload:Buffer.from(payload,"base64");
+    if(traceSink){
+      traceSink(bytes);
+      return true;
+    }
     if(!this.decoders.has(rtt.upChannel))this.decoders.set(rtt.upChannel,new TextDecoder());
     this.add("rx",bytes.length,this.decoders.get(rtt.upChannel).decode(bytes,{stream:true}));
     return true;
@@ -375,28 +521,63 @@ class Instruments {
   }
 
   async acquire(window) {
-    const {rate,count,regions}=window;
+    const {rate,regions}=window;
     const stream=!!this.streamingScope;
+    // When sharing the wire, yield to live reads and stop checks. Publish a
+    // shorter real block rather than joining samples across a stopped timer.
+    const count=window.continuous && this.sharedCapture
+      ?Math.min(window.count,Math.max(2,Math.floor(rate*0.05))):window.count;
+    const display=count===window.count?window:
+      (window.short??={...window,count,tail:undefined,frameEnds:[],received:0});
+    const scope_rtt=stream?this.pacedRtt:undefined;
+    const routeKey=JSON.stringify(scope_rtt);
+    if(window.producer && (!stream || window.routeKey!==routeKey)){
+      const error=await this.drainScope(window);
+      if(error)throw error;
+    }
+    if(this.window!==window)return false;
+    if(stream)this.draining=undefined;
+    if(!window.producer)window.deadlineCounted=false;
     window.producer=stream;
+    if(stream){
+      this.board.client.scopeOwner=this;
+      window.routeKey=routeKey;
+      window.traceSink=scope_rtt && this.traceRoute?.push;
+    }
     const res=await this.board.client.call("periodic_dump",{
       regions,sample_count:count,period_us:1e6/rate,
-      ...(stream && {scope_stream:true}),
+      ...(stream && {scope_stream:true,scope_rtt}),
       // Let STRICT_DUMP choose a frame that fits its negotiated payload and ring.
-      samples_per_frame:this.target.connection?.apv2?0:Math.min(this.data.sampling?.perFrame?.[rate]??0,count),
+      samples_per_frame:this.target.connection?.apv2?0:
+        Math.min(this.data.sampling?.perFrame?.[rate]??0,stream?Infinity:count),
       preview_limit:count,strict:true,decode:"u32_le",
       ...(this.target.connection?.transport==="swd" && !this.target.connection.apv2 && {live:true})
     });
-    if(this.window!==window || !this.current()) return false;
+    if(!this.current())return false;
+    // A STOP may already have cleared the display while this read was in flight.
+    const received=stream && this.receiveRtt(res.scope_rtt,window.traceSink);
+    if(this.window!==window)return false;
     if(stream){
-      let changed=false;
-      for(const batch of streamWindows(res,window)){
+      // A fresh in-band core report replaces the separate status poll.
+      // A halt still goes through wait_stop and the normal DAP stop path.
+      if(scope_rtt?.monitor && res.captured_sets && typeof res.scope_halted==="boolean")
+        window.nextStatus=res.scope_halted?0:Date.now()+200;
+      if(res.scope_memory){
+        const reads=scope_rtt.reads,data=Buffer.from(res.scope_memory,"base64");
+        if(reads.reduce((n,r)=>n+r.bytes,0)!==data.length)throw Error("Incomplete RAM service response");
+        window.snapshot={reads,data,time:Date.now()};
+      }
+      let changed=received;
+      for(const batch of streamWindows(res,display)){
         if(this.window!==window || !this.current())break;
-        await this.publishWindow(window,batch);
+        await this.publishWindow(batch.captured_sets===display.count?display:
+          {...display,count:batch.captured_sets},batch);
         changed=true;
       }
+      window.latest=display.latest;
       return changed;
     }
-    return this.publishWindow(window,res);
+    return this.publishWindow(display,res);
   }
 
   async publishWindow(window,res){
@@ -405,6 +586,7 @@ class Instruments {
     protocol.captures++;
     protocol.samples+=res.captured_sets;
     protocol.lateFrames+=res.late_frames;
+    if(this.window)this.window.recovering=false;
     if(window.trigger && !frame.trigger){
       this.data.armed.windows++;
       return true;
@@ -430,13 +612,26 @@ class Instruments {
   async pollOnce() {
     let changed=false;
     const window=this.window,before=this.data.capture;
+    let through,readSample;
     if(window) {
       try {changed=await this.acquire(window)}
       catch(e) {
+        if(this.current())this.receiveRtt(e.receipt?.scope_rtt,window.traceSink);
         if(!this.current() || window!==this.window) return false;
-        this.stopSample();
+        // A strict timing fault terminates the producer. Discard its partial
+        // window and start a new epoch only after a confirmed drain. Never
+        // replay a transport failure, or keep retrying a rate that cannot run.
+        const missed=this.countDeadline(window,e);
+        const timing=missed || /invalid or late .*capture frame/i.test(e.message);
         if(before)this.data.capture={...before,valid:false};
-        const timing=/invalid or late .*capture frame|missed its deadline/.test(e.message);
+        if(missed && window.producer && !window.recovering && !await this.drainScope(window)){
+          if(this.window!==window || !this.current())return false;
+          window.recovering=true;
+          this.adapter.event?.("output",{category:"stderr",output:e.message+"\n"});
+          return true;
+        }
+        this.stopSample();
+        await this.draining;
         const next=timing && this.data.sampling?.rates.filter(v=>v<window.rate).at(-1);
         const error=timing?pxText.message("探针未能稳定按设定间隔采样，本窗已丢弃。{0}",
           next?pxText.message("请降低采样率或减少读取区间。"):pxText.message("请减少通道或提高调试时钟。")):e.diagnostic??e.message;
@@ -445,15 +640,38 @@ class Instruments {
         changed=true;
       }
       if(!this.current())return false;
-      if(this.streamingScope)return changed;
+      if(this.streamingScope){
+        // Live views share the producer. Only return the wire at a real
+        // deadline. A watch of the sampled channels needs no second read.
+        const now=Date.now(),{watch,rtt}=this.data;
+        // Freeze the batch before any awaits. Once the wire is needed,
+        // service nearby deadlines before restarting the same producer.
+        const pages=[...this.pages.values()];
+        readSample=this.sampleReader(window);
+        const memoryDue=pages.some(page=>now>=page.next);
+        // Do not interrupt the first train waiting for the initial snapshot.
+        if(this.pacedRtt?.reads?.length && !window.snapshot && now<window.nextStatus)return changed;
+        const wireDue=(rtt.streaming && !this.pacedRtt && now>=(this.nextRtt??0)) ||
+          pages.some(page=>now>=page.next && !readSample?.(page.address,page.length)) ||
+          (this.adapter.session.phase==="running" && now>=window.nextStatus);
+        through=wireDue?now+streamPollMs:now;
+        if(!wireDue && !memoryDue && !(watch.active && now>=(this.nextWatch??0)))return changed;
+        const error=wireDue && await this.drainScope(window);
+        if(error){this.stopSample();return true}
+      }
     }
     const {watch}=this.data;
     if(this.adapter.controlWaiting)return changed;
-    if(watch.active && Date.now()>=(this.nextWatch??0)){
+    if(watch.active && (through??Date.now())>=(this.nextWatch??0)){
       this.nextWatch=deadline(this.nextWatch,watch.interval);
       try {
         const frame=before!==this.data.capture && this.data.capture?.valid?this.data.capture:null;
-        const result=await observe(this.board,this.target,watch,frame);
+        const result=await observe(this.board,this.target,watch,frame,false,async()=>{
+          if(window?.producer){
+            const error=await this.drainScope(window);
+            if(error){this.stopSample();throw error}
+          }
+        },readSample);
         if(this.current() && watch.active && watch===this.data.watch)Object.assign(watch,result,this.stamp(),{phase:this.adapter.session.phase,stop:this.adapter.session.stop});
       }catch(e){
         if(!this.current())return false;
@@ -466,10 +684,10 @@ class Instruments {
     // newer page request must never inherit an in-flight timer or its result.
     for(const [view,page] of this.pages){
       if(this.adapter.controlWaiting || !this.current())return changed;
-      if(Date.now()<page.next)continue;
+      if((through??Date.now())<page.next)continue;
       const row={memory:view.memory};
       let error;
-      try{await this.memory(page.address,page.length,row)}
+      try{await this.memory(page.address,page.length,row,readSample)}
       catch(e){error=e}
       if(this.pages.get(view)!==page || !this.current())continue;
       view.memory=row.memory;
@@ -480,7 +698,7 @@ class Instruments {
       else if(!changed)this.adapter.onChange?.(this.adapter,"memory");
     }
     if(this.adapter.controlWaiting)return changed;
-    if(this.data.rtt.streaming && !this.mappedRtt && this.data.rtt.address!=null && Date.now()>=(this.nextRtt??0)) {
+    if(this.data.rtt.streaming && !this.pacedRtt && !this.mappedRtt && this.data.rtt.address!=null && (through??Date.now())>=(this.nextRtt??0)) {
       this.nextRtt=Date.now()+85;
       try {changed=await this.readRtt() || changed}
       catch(e) {
@@ -496,9 +714,15 @@ class Instruments {
   async handle(msg) {
     const a=this.adapter,d=this.data;
     if(!a.ready || msg.generation!==d.generation || !this.current()) return;
-    d.error="";
-    delete d.errorDiagnostic;
+    if(msg.type!=="stopSample"){
+      d.error="";
+      delete d.errorDiagnostic;
+    }
     try {
+      // Deliver any acknowledged RTT bytes to the old channel before
+      // changing the subscription or issuing an independent transaction.
+      if(this.window?.producer && /^(selectRtt|startRtt|stopRtt|readRtt|sendRtt|peekRtt|sample)$/.test(msg.type))
+        if(await this.drainScope())this.stopSample();
       switch(msg.type) {
         case "sample":{
           d.samplingError=null;
@@ -517,13 +741,14 @@ class Instruments {
           if(this.pendingSample!==window) return;
           this.pendingSample=null;
           if(!window.continuous)this.recorder?.stop();
+          if(a.session.phase==="running")window.nextStatus=Date.now()+200;
           this.window=window;
           d.armed=window.trigger?{...window.trigger,windows:0}:null;
           d.stream=window.continuous;
           d.busy=true;
           break;
         }
-        case "stopSample": this.stopSample();break;
+        case "stopSample": this.stopSample();await this.draining;break;
         case "watchOnce": case "watchStart":{
           const {watch}=d;
           if(!watch.variables.length)throw pxText.error("请先选择实时变量");
@@ -536,7 +761,9 @@ class Instruments {
           watch.active=false;
           if(!await this.prepareObservation())return;
           try{
-            const result=await observe(this.board,this.target,watch,null,a.session.phase==="paused");
+            const result=await observe(this.board,this.target,watch,null,a.session.phase==="paused",async()=>{
+              if(this.window?.producer && await this.drainScope())this.stopSample();
+            },msg.type==="watchStart"?this.sampleReader():null);
             if(!this.current() || d.watch!==watch)return;
             Object.assign(watch,result,this.stamp(),{stop:a.session.stop,active:msg.type==="watchStart",phase:a.session.phase,interval:msg.interval});
             this.nextWatch=Date.now()+watch.interval;
@@ -610,13 +837,12 @@ class Instruments {
           if(!["running","attached"].includes(a.session.phase))throw pxText.error("处理器运行后可连续接收");
           await this.readRtt();
           if(this.current() && d.rtt.ready && d.rtt.up){
-            this.explicitRtt=true;
             d.rtt.streaming=true;
             this.nextRtt=Date.now()+85;
           }
           break;
         }
-        case "stopRtt":this.explicitRtt=false;d.rtt.streaming=false;break;
+        case "stopRtt":d.rtt.streaming=false;break;
         case "clearRtt":Object.assign(d.rtt,{entries:[],retained:0,trimmed:false});break;
         default: return;
       }
