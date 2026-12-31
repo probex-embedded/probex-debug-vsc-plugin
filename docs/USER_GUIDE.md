@@ -63,6 +63,16 @@ VS Code treats `ProbeXEmbedded.probex-debug` as a new extension. Disable `probex
 4. F9 切换断点，F5 继续，F10 单步跳过，F11 单步进入。停下后在原生调用堆栈中选择栈帧，Watch 跟随该帧。Mixed 默认混排源码与指令。固定视图后点击 PC 返回当前指令。
 5. 保留连接选择后，可在同一工程再次按 F5。重新编译到原路径后重启调试即可使用新符号。多构建目录可在 launch.json 指定 elf 路径，或使用 "elf": "auto" 配合 buildConfiguration。编译工具链由工程提供。
 
+Flash 下载时，VS Code 通知显示比对、擦写校验和复位进度。相同扇区会跳过。100% 表示 Flash 下载和复位已完成，调试器随后运行到选定的停机位置。
+
+**HPM6E00EVK** 使用 QSPI NOR 启动时，请将 SW2 第 1、2 位均拨到 OFF。若烧写成功但未停在 `main`，可先将「启动后停在」改为「ELF 入口」，检查是否进入应用。未安装 SDRAM 扩展板时，请选择支持片内 RAM 的构建，避免使用 `flash_sdram_xip`。
+
+### 目标型号与 Flash 容量
+
+- HPM6E8Y、HPM6E8YxGNx 和 HPM6E8YxVMx 使用同一套 4 MiB SiP 配置。Hart 0 可下载，Hart 1 可附加。
+- GD32F503 请按完整料号选择。1 MiB 型号的前 512 KiB 每扇区 2 KiB，后 512 KiB 每扇区 4 KiB。
+- GD32VW553 支持按具体料号或 H-EVAL、K-START 板型选择，可用 JTAG 或 cJTAG。I 型为 2 MiB，M 型为 4 MiB，探针读出的 ID 无法区分容量。此系列目前仅通过离线验证，请确认固件分区避开引导、校准和 NVDS 数据。顶部 32 KiB SRAM 可能由无线子系统使用。调试时请使用硬件断点。
+
 ## HPM SDK Explorer
 
 直接打开 SDK 根目录，在 Explorer 中选示例、开发板、运行模式和 Debug / Release。首次在「运行和调试」下拉菜单选择 **ProbeX · 嵌入式调试… → ProbeX · HPM SDK Explorer**。以后切换示例后按 F5 即可。无需新建工作区或编辑启动文件。已有的调试配置仍然可用。

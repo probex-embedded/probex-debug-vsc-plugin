@@ -1,7 +1,7 @@
 """Build ProbeX MCP with optional passive, deferred JTAG attach in /tmp.
 
 Usage: python3 scripts/build-passive-runtime.py [--test] [--platform linux-x64|linux-arm64|win32-x64|win32-arm64|darwin-arm64|darwin-x64] [../probex-host-tools]
-A compatible patch base is probex-host-tools ead54de (probex-backend 58faf9c).
+A compatible patch base is probex-host-tools f586379 (probex-backend ec1c9c8).
 The backend provides APv2 memory, point groups and FLM stack-limit handling.
 Pass the printed workspace to scripts/bundle-runtime.py separately to install.
 This script never edits the source checkout or opens a hardware session.
@@ -570,6 +570,10 @@ def build(host, test, platform="linux-x64"):
                     str(ROOT / "scripts/apv2-rtt-gaps.patch")], cwd=work, check=True)
     subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/rv-shared.patch")], cwd=work, check=True)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
+                    str(ROOT / "scripts/hpm6e-flash.patch")], cwd=work, check=True)
+    shutil.copyfile(ROOT / "scripts/xpi-patch-loader.bin",
+                    work / "third_party/probex-backend/flashloader/unified/xpi-patch-loader.bin")
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"), CARGO_PROFILE_DEV_DEBUG="0",
                CARGO_INCREMENTAL="0", RUSTFLAGS=f"--remap-path-prefix={work}=probex-host-tools")
     env.pop("PROBEX_BUNDLE_VERSION", None)

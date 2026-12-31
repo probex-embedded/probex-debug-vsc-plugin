@@ -408,9 +408,20 @@
          }
          let route = points.route();
          let command = |wire: &mut probex_core::Session, hz, ap, op| -> Result<ArmNativeReceipt,SessionError> {
+--- a/crates/probex-mcp/src/tools/flash_monitor/rtt.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/rtt.rs
+@@ -152,7 +152,7 @@
+             (data.len() as u16, data)
+         };
+         Ok(ArmRttReply {
+-            confirmed,
++            confirmed: usize::from(confirmed),
+             peer_offset,
+             next_host_offset,
+             data,
 --- a/third_party/probex-backend/crates/probex-core/src/session/arm.rs
 +++ b/third_party/probex-backend/crates/probex-core/src/session/arm.rs
-@@ -368,7 +368,7 @@
+@@ -410,7 +410,7 @@
 
  #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
  pub struct ArmRttReply {
@@ -419,30 +430,204 @@
      pub peer_offset: u32,
      pub next_host_offset: u32,
      pub data: Vec<u8>,
-@@ -1424,8 +1424,7 @@
-                     result.next_host_offset = part.next_host_offset;
-                     result.data.extend(part.data);
-                 }
--                result.confirmed = result.data.len().try_into()
--                    .map_err(|_| ProberError::Protocol("Arm RTT window exceeds receipt capacity".into()))?;
-+                result.confirmed = result.data.len();
-                 return Ok(result);
-             }
+@@ -1335,6 +1335,13 @@
+                 "ARM periodic dump requires at least 1 region and samples > 0".into(),
+             ));
          }
-@@ -1924,7 +1923,7 @@
++        let payload = Self::monitor_request(clock_hz, ap, regions, samples, period_us);
++        let response = self.transport.exchange(TUNNEL_ARM, &payload)?;
++        Self::monitor_frame(ARM_OP_PERIODIC_DUMP, &response)
++    }
++
++    fn monitor_request(clock_hz: u32, ap: u8, regions: &[ArmPeriodicRegion],
++                       samples: u16, period_us: u32) -> Vec<u8> {
+         let first = regions[0];
+         let mut payload = Vec::with_capacity(18 + (regions.len() - 1) * 6);
+         payload.push(ARM_OP_PERIODIC_DUMP);
+@@ -1349,10 +1356,13 @@
+             payload.extend_from_slice(&region.bytes.to_le_bytes());
+         }
+
+-        let response = self.transport.exchange(TUNNEL_ARM, &payload)?;
++        payload
++    }
++
++    fn monitor_frame(op: u8, response: &[u8]) -> Result<ArmPeriodicDumpResult, ProberError> {
+         check_arm_basic(
+-            ARM_OP_PERIODIC_DUMP,
+-            &response,
++            op,
++            response,
+             10,
+             "ARM periodic dump failed",
+         )?;
+@@ -1361,7 +1371,7 @@
+         let completed = u16::from_le_bytes([response[8], response[9]]);
+         let record_len = 8 + usize::from(sample_bytes);
+         let expected = 10 + usize::from(completed) * record_len;
+-        if response.len() < expected {
++        if response.len() != expected {
+             return Err(ProberError::ResponseLength {
+                 expected,
+                 actual: response.len(),
+@@ -1384,6 +1394,88 @@
+         })
+     }
+
++    fn arm_monitor_version(&mut self) -> Result<u8, ProberError> {
++        self.require_initialized()?;
++        if self.apv2_link() != ArmDapBatchTransport::Swd { return Ok(0); }
++        if let Some(version) = self.arm_monitor_minor { return Ok(version); }
++        let version = self.tunnels()?.into_iter()
++            .find(|&(id, major, _)| id == TUNNEL_ARM && major == 1)
++            .map_or(0, |(_, _, minor)| minor);
++        self.arm_monitor_minor = Some(version);
++        Ok(version)
++    }
++
++    pub fn arm_live_samples(&mut self, clock: u32, ap: u8, regions: &[ArmPeriodicRegion],
++                            samples: u16, period: u32, frame: u16)
++        -> Result<ArmPeriodicDumpResult, ProberError> {
++        if self.arm_monitor_version()? < 3 {
++            return self.arm_periodic_dump_strict(clock, ap, regions, samples, period, frame);
++        }
++        let width = regions.iter().map(|r| usize::from(r.bytes)).sum::<usize>();
++        if samples == 0 || regions.is_empty() || regions.len() > 8 || width > 64 ||
++            regions.iter().any(|r| r.bytes == 0 || r.address % 4 != 0 || r.bytes % 4 != 0 ||
++                r.address.checked_add(u32::from(r.bytes) - 1).is_none()) {
++            return Err(ProberError::Protocol("Invalid Arm sampler regions".into()));
++        }
++        let fit = self.transport.max_payload().saturating_sub(8) / (8 + width);
++        let span = 250_000 / period.max(1) as usize;
++        let limit = if frame == 0 { samples } else { frame.min(samples) };
++        let batch = fit.min(span).min(usize::from(limit)) as u16;
++        if batch == 0 || samples == 1 {
++            return self.arm_periodic_dump(clock, ap, regions, samples, period);
++        }
++        let mut request = Self::monitor_request(clock, ap, regions, batch, period);
++        request[0] = 0x11;
++        let goal = usize::from(samples.div_ceil(batch));
++        let Some(packets) = self.transport.arm_push_window(&request, Some(goal))? else {
++            return self.arm_periodic_dump_strict(clock, ap, regions, samples, period, frame);
++        };
++        let mut result = ArmPeriodicDumpResult {
++            timer_hz: 0, sample_bytes: width as u16, completed: samples,
++            samples: Vec::with_capacity(samples.into()), deadline_origin_cycles: None, frame_count: goal,
++        };
++        for packet in packets.iter().take(goal) {
++            let block = Self::monitor_frame(0x11, packet)?;
++            if block.completed != batch || block.sample_bytes != result.sample_bytes ||
++                block.timer_hz == 0 || (result.timer_hz != 0 && block.timer_hz != result.timer_hz) {
++                return Err(ProberError::Protocol("Inconsistent Arm sample push".into()));
++            }
++            result.timer_hz = block.timer_hz;
++            result.samples.extend(block.samples);
++        }
++        result.samples.truncate(samples.into());
++        if result.samples.len() != usize::from(samples) ||
++            result.samples.windows(2).any(|w| w[0].cycles >= w[1].cycles) {
++            return Err(ProberError::Protocol("Incomplete Arm sample window".into()));
++        }
++        Ok(result)
++    }
++
++    pub fn arm_live_rtt(&mut self, clock: u32, ap: u8, cb: u32, channel: u8, limit: u16)
++        -> Result<ArmRttReply, ProberError> {
++        if self.arm_monitor_version()? >= 2 && channel < 16 && limit > 0 {
++            let chunk = usize::from(limit).min(self.transport.max_payload().saturating_sub(12)).min(8180) as u16;
++            let mut request = vec![0x10];
++            request.extend_from_slice(&cb.to_le_bytes());
++            request.extend_from_slice(&clock.to_le_bytes());
++            request.extend_from_slice(&chunk.to_le_bytes());
++            request.extend_from_slice(&[ap, channel]);
++            request.extend_from_slice(&1u32.to_le_bytes());
++            if let Some(packets) = self.transport.arm_push_window(&request, None)? {
++                let mut result = ArmRttReply { confirmed: 0, peer_offset: 0, next_host_offset: 0, data: Vec::new() };
++                for packet in packets {
++                    let part = Self::rtt_receipt(0x10, &packet, chunk, false)?;
++                    result.peer_offset = part.peer_offset;
++                    result.next_host_offset = part.next_host_offset;
++                    result.data.extend(part.data);
++                }
++                result.confirmed = result.data.len();
++                return Ok(result);
++            }
++        }
++        self.arm_rtt_transfer(clock, ap, cb, channel, ArmRttTransfer::ReadUp { limit })
++    }
++
+     /// Stream a finite, absolute-deadline Arm capture. A missed deadline
+     /// terminates the stream with a firmware error.
+     pub fn arm_periodic_dump_strict(
+@@ -1852,6 +1944,26 @@
+         )
+     }
+
++    // A negative preflight is the only safe point to switch to host-side RTT.
++    pub fn supports_apv2_rtt(&mut self, write_len: usize) -> Result<bool, ProberError> {
++        if self.transport.max_payload().min(8180) < 20 + write_len {
++            return Ok(false);
++        }
++        let link = self.apv2_link();
++        let required = match link {
++            ArmDapBatchTransport::Swd => 1 << 5,
++            ArmDapBatchTransport::Jtag => 1 << 6,
++        };
++        let supported = match self.arm_dfp_capabilities()? {
++            Some(caps) if caps.supports_apv2_link(link) => caps
++                .block_flags(&mut self.arm_block_flags, |frame| {
++                    Ok(self.transport.exchange(TUNNEL_ARM, frame)?)
++                })?,
++            _ => 0,
++        };
++        Ok(supported & required != 0)
++    }
++
+     fn rtt_on_route(
+         &mut self,
+         clock_hz: u32,
+@@ -1912,18 +2024,11 @@
+             MemRoute::V1(ap) => payload.extend_from_slice(&[ap, flags]),
+             MemRoute::V2(base) => {
+                 let link = self.apv2_link();
+-                let (required, route_bit) = match link {
+-                    ArmDapBatchTransport::Swd => (1 << 5, 0x40),
+-                    ArmDapBatchTransport::Jtag => (1 << 6, 0x20),
++                let route_bit = match link {
++                    ArmDapBatchTransport::Swd => 0x40,
++                    ArmDapBatchTransport::Jtag => 0x20,
+                 };
+-                let supported = match self.arm_dfp_capabilities()? {
+-                    Some(caps) if caps.supports_apv2_link(link) => caps
+-                        .block_flags(&mut self.arm_block_flags, |frame| {
+-                            Ok(self.transport.exchange(TUNNEL_ARM, frame)?)
+-                        })?,
+-                    _ => 0,
+-                };
+-                if supported & required == 0 {
++                if !self.supports_apv2_rtt(data_slice.len())? {
+                     return Err(ProberError::Protocol(format!(
+                         "{link:?} APv2 RTT requires updated probe firmware"
+                     )));
+@@ -1935,17 +2040,21 @@
+         payload.extend_from_slice(data_slice);
+
+         let response = self.transport.exchange(TUNNEL_ARM, &payload)?;
+-        check_arm_basic(ARM_OP_RTT, &response, 14, "ARM RTT transfer failed")?;
++        Self::rtt_receipt(ARM_OP_RTT, &response, limit, down)
++    }
++
++    fn rtt_receipt(op: u8, response: &[u8], limit: u16, down: bool) -> Result<ArmRttReply, ProberError> {
++        check_arm_basic(op, response, 14, "ARM RTT transfer failed")?;
+         let confirmed = u16::from_le_bytes([response[2], response[3]]);
+         let peer_offset = u32::from_le_bytes(response[6..10].try_into().unwrap());
+         let next_host_offset = u32::from_le_bytes(response[10..14].try_into().unwrap());
+         let expected = 14 + if down { 0 } else { usize::from(confirmed) };
+-        if response[0] != ARM_OP_RTT || confirmed > limit || response.len() != expected {
++        if response[0] != op || confirmed > limit || response.len() != expected {
+             return Err(ProberError::Protocol("Invalid ARM RTT receipt".into()));
          }
          let data = response[14..].to_vec();
-         Ok(ArmRttReply {
--            confirmed,
-+            confirmed: usize::from(confirmed),
-             peer_offset,
-             next_host_offset,
-             data,
---- a/crates/probex-mcp/src/tools/flash_monitor/rtt.rs
-+++ b/crates/probex-mcp/src/tools/flash_monitor/rtt.rs
-@@ -152,7 +152,7 @@
-             (data.len() as u16, data)
-         };
          Ok(ArmRttReply {
 -            confirmed,
 +            confirmed: usize::from(confirmed),

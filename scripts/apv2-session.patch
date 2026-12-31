@@ -516,7 +516,7 @@
 --- a/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
 +++ b/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
 @@ -2395,6 +2395,31 @@
-         }
+         Ok(())
      }
  
 +    // Only called for whole, catalog-resolved FLM sectors in read mode.

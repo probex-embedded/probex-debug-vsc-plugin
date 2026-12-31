@@ -67,7 +67,7 @@ class SwdLink extends ProbeLink {
           throw pxText.error("探针返回的调试接口与所选目标不一致");
         return link.session=session;
       }),
-      call:(name,args={})=>link.serialize(()=>{
+      call:(name,args={},onProgress)=>link.serialize(()=>{
         check();
         if(name==="session_manage" && args.action==="start_secondary"){
           if(target.request!=="launch" || !target.secondaryCores?.some(p=>p.ap===args.ap &&
@@ -81,7 +81,7 @@ class SwdLink extends ProbeLink {
           throw pxText.error("目标核与 SWD 访问端口不一致");
         if(name==="rtt" || name==="periodic_dump")args={...args,ap};
         count(name,args);
-        return client.call(name,args);
+        return client.call(name,args,onProgress);
       }),
       haltPeer:peer=>link.serialize(async()=>{
         check();

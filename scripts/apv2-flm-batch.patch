@@ -121,7 +121,7 @@
          &mut self,
          ap: u64,
 @@ -2457,16 +2498,7 @@
-                 return Ok(());
+                 }
              }
          }
 -        // Bound each batch by the full extended operation's deadline reservation.

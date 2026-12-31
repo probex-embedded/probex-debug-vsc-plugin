@@ -129,14 +129,14 @@ async function inspectFlash(b,address,length){
   if(result.bytes?.length!==window.end-window.start)throw pxText.error("目标内存读取不完整 {0}",hex(address));
   return Buffer.from(result.bytes.slice(address-window.start,end-window.start));
 }
-async function program(b,window,data){
+async function program(b,window,data,onProgress){
   const {start}=window;
   const file=b.stage.file;
   fs.writeFileSync(file,data,{mode:0o600,flag:"wx"});
   try{
     // The host runtime resolves the FLM from the selected DFP or its catalog.
     const receipt=await b.client.call("flash",{action:"program",...flashTarget(b,window),
-      file_path:file,verify:true,erase:true,confirm:true,reset_and_run:false});
+      file_path:file,verify:true,erase:true,confirm:true,reset_and_run:false},onProgress);
     if(!receipt.programmed || receipt.ap!==b.ap || receipt.reset_and_run)
       throw pxText.error("Flash 写入校验失败 {0}",hex(start));
   }finally{
@@ -175,6 +175,43 @@ function flashRuns(window,bytes,data){
   });
 }
 
+async function loadFlash(b,progress){
+  const {flash,payload}=b.download,t=b.target;
+  const runs=[];
+  b.resetOnExit=true;
+  // Compare and merge only the current window. The FLM owns final verification.
+  for(const window of [...flash].reverse()){
+    progress?.compare();
+    const length=window.end-window.start;
+    const result=await b.client.call("flash",{action:"read",...flashTarget(b,window),length});
+    b.flashAccess??=new Map();
+    b.flashAccess.set(window.bank,result.mapped===true);
+    const bytes=result.mapped===true?await b.read(window.start,length):Buffer.from(result.bytes);
+    const data=overlay(window.start,bytes,payload.flash);
+    t.flashRecovery?.merge(window.start,bytes,data,payload.flash);
+    progress?.advance(length);
+    for(const run of flashRuns(window,bytes,data).reverse()){
+      if(run.changed)await program(b,run.window,run.data,progress?.program(run.data.length));
+      progress?.advance(run.data.length);
+      runs.unshift({changed:run.changed,sectors:run.sectors});
+    }
+  }
+  if(runs.length){
+    const banks=Array.from(new Set(flash.map(w=>w.bank)),bank=>({
+      name:bank.name,base:hex(bank.start),capacity:bank.end-bank.start,loader:bank.loader,
+      ...(bank.sectors.length===1?{sectorSize:bank.sectors[0][1]}:{sectors:bank.sectors})}));
+    t.flash={banks,changed:[],skipped:[]};
+    await t.flashRecovery?.downloaded();
+    for(const {sectors,changed} of runs){
+      const list=t.flash[changed?"changed":"skipped"];
+      for(const address of sectors)list.push(hex(address));
+    }
+    if(banks.length===1)Object.assign(t.flash,{capacity:banks[0].capacity,sectorSize:banks[0].sectorSize});
+  }
+  progress?.reset();
+  await b.resetAndHalt();
+}
+
 async function transfer(b){
   const {loads,payload,flash,ram,vector}=b.download;
   const t=b.target;
@@ -197,35 +234,7 @@ async function transfer(b){
   if(t.connection.dfpLaunch)await b.client.call("session_manage",{action:"dfp_after_halt"});
   await b.recoverPoints?.();
   if(t.initScript)await require("./init-script.cjs").run(b);
-  const runs=[];
-  b.resetOnExit=true;
-  // Compare and merge only the current window. The FLM owns final verification.
-  for(const window of [...flash].reverse()){
-    const length=window.end-window.start;
-    const result=await b.client.call("flash",{action:"read",...flashTarget(b,window),length});
-    b.flashAccess??=new Map();
-    b.flashAccess.set(window.bank,result.mapped===true);
-    const bytes=result.mapped===true?await b.read(window.start,length):Buffer.from(result.bytes);
-    const data=overlay(window.start,bytes,payload.flash);
-    t.flashRecovery?.merge(window.start,bytes,data,payload.flash);
-    for(const run of flashRuns(window,bytes,data).reverse()){
-      if(run.changed)await program(b,run.window,run.data);
-      runs.unshift({changed:run.changed,sectors:run.sectors});
-    }
-  }
-  if(runs.length){
-    const banks=Array.from(new Set(flash.map(w=>w.bank)),bank=>({
-      name:bank.name,base:hex(bank.start),capacity:bank.end-bank.start,loader:bank.loader,
-      ...(bank.sectors.length===1?{sectorSize:bank.sectors[0][1]}:{sectors:bank.sectors})}));
-    t.flash={banks,changed:[],skipped:[]};
-    await t.flashRecovery?.downloaded();
-    for(const {sectors,changed} of runs){
-      const list=t.flash[changed?"changed":"skipped"];
-      for(const address of sectors)list.push(hex(address));
-    }
-    if(banks.length===1)Object.assign(t.flash,{capacity:banks[0].capacity,sectorSize:banks[0].sectorSize});
-  }
-  await b.resetAndHalt();
+  await require("./flash-progress.cjs").withFlashProgress(t,flash,progress=>loadFlash(b,progress));
   if(t.postResetScript)await require("./init-script.cjs").run(b,"postResetScript");
   for(const {address,data} of payload.ram){
     for(let i=0;i<data.length;i+=4096)await writeRam(b,address+i,data.subarray(i,i+4096));

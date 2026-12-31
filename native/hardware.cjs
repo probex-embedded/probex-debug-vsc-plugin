@@ -75,8 +75,8 @@ class ProbeClient {
       let response;
       try {response=JSON.parse(line)} catch {return}
       if(response?.method==="notifications/progress"){
-        const {progressToken,progress}=response.params??{};
-        this.pending.get(progressToken)?.advance?.(progress);
+        const {progressToken,progress,total}=response.params??{};
+        this.pending.get(progressToken)?.advance?.(progress,total);
         return;
       }
       const pending=this.pending.get(response?.id);
@@ -100,7 +100,7 @@ class ProbeClient {
     for(const notify of this.disconnectListeners)notify(err);
     this.disconnectListeners.clear();
   }
-  rpc(method,params) {
+  rpc(method,params,onProgress) {
     if(this.closed) return Promise.reject(this.closed);
     return new Promise((resolve,reject)=>{
       const id=++this.id;
@@ -113,7 +113,7 @@ class ProbeClient {
         // Only measured progress extends the idle deadline. Cancel once and
         // allow the backend to unwind the FLM before closing a stalled worker.
         let last=-1;
-        pending.advance=value=>{
+        pending.advance=(value,total=1)=>{
           if(!Number.isFinite(value) || value<=last)return;
           last=value;
           clearTimeout(pending.timer);
@@ -123,6 +123,7 @@ class ProbeClient {
             this.send(JSON.stringify({jsonrpc:"2.0",method:"notifications/cancelled",
               params:{requestId:id,reason:"Flash progress stalled"}})+"\n");
           },60000);
+          if(value>0 && Number.isFinite(total) && value<=total)onProgress?.(value/total);
         };
         pending.advance(0);
       }else pending.timer=setTimeout(lost,10000);
@@ -139,7 +140,7 @@ class ProbeClient {
     await this.rpc("initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"probex-vscode",version:require("../package.json").version}});
     this.send('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
   }
-  async call(name,args={}) {
+  async call(name,args={},onProgress) {
     if(this.closed)throw this.closed;
     // Stop through the owner so its committed RTT tail reaches the old channel.
     if(this.scopeOwner && !(name==="periodic_dump" && (args.scope_stream || args.scope_stop))){
@@ -152,7 +153,7 @@ class ProbeClient {
     }
     if(name==="breakpoints" && ["set_bp","set_wp"].includes(args.action) && this.beforePoint)
       await this.beforePoint();
-    const result=await this.rpc("tools/call",{name:"probex_"+name,arguments:args});
+    const result=await this.rpc("tools/call",{name:"probex_"+name,arguments:args},onProgress);
     if(result?.isError || !result?.structuredContent) {
       const error=result?.structuredContent?.error;
       const message=String(error?.message??result?.content?.[0]?.text??pxText("缺少结构化响应"));
@@ -240,6 +241,27 @@ function alignedRanges(plan,unit) {
   }
   return result;
 }
+// Split a contiguous dirty run at physical block boundaries. Neither edge
+// is rounded outwards: an unchanged sector must never be erased.
+function* flashBatches({address,parts,bank,blockSize}){
+  const sector=bank.sectorSize;
+  const block=Number.isSafeInteger(blockSize) && blockSize>sector &&
+    blockSize<=256*1024 && blockSize%sector===0 && (blockSize&(blockSize-1))===0 ? blockSize : 0;
+  const perBlock=block/sector;
+  const max=block ? Math.min(4,Math.floor(256*1024/block))*perBlock :
+    Math.max(1,Math.floor(64*1024/sector));
+  for(let i=0;i<parts.length;){
+    const start=address+i*sector,remaining=parts.length-i;
+    let count=Math.min(max,remaining);
+    if(block){
+      const offset=((start-bank.start)/sector)%perBlock;
+      if(offset)count=Math.min(count,perBlock-offset);
+      else if(count>=perBlock)count-=count%perBlock;
+    }
+    yield {address:start,parts:parts.slice(i,i+count),length:count*sector};
+    i+=count;
+  }
+}
 function flashBanks(t) {
   const banks=new Map();
   if(t.request!=="launch")return banks;
@@ -248,7 +270,7 @@ function flashBanks(t) {
     const bank=regionAt(t.plan.memoryMap,range.start);
     if(bank?.type!=="flash" || range.end>bank.end)
       throw Error(pxText("装载范围超出已启用的 Flash 窗口 {0}",hex(range.start)));
-    if(bank.loader!=="xpi-v1" || !Number.isSafeInteger(bank.sectorSize) || bank.sectorSize<1)
+    if(!["xpi-v1","gd32vw553"].includes(bank.loader) || !Number.isSafeInteger(bank.sectorSize) || bank.sectorSize<1)
       throw Error(bank.name+pxText(" 缺少对应的 Flash 下载算法或扇区参数"));
     if(!banks.has(bank))banks.set(bank,[]);
     banks.get(bank).push(range);
@@ -306,6 +328,8 @@ class TargetBoard {
       await this.control("resume");
       const r=await this.control("wait_stop",{timeout_ms:3500});
       if(r.stopped && this.target.catchFaults && r.observation?.vectorCatch)return r.observation;
+      if(!r.stopped && ["hpm6e00evk","hpm6e8y"].includes(this.target.plan.backendBoard??this.target.board) && this.target.plan.entryLoad?.type==="flash")
+        throw pxText.error("启动时未命中 {0}。请检查 HPM6E00EVK 的 SW2 第 1、2 位是否均为 OFF（QSPI NOR 启动），并核对启动头和停机函数。",hex(address));
       if(!r.stopped || Number(r.observation?.pc)!==address)
         throw Error(pxText("启动时未命中 {0}，请检查启动头和停机函数",hex(address)));
       return r.observation;
@@ -711,34 +735,64 @@ class Board extends TargetBoard {
     const t=this.target;
     const ranges=t.plan.ranges.filter(r=>r.type==="ram");
     if(!ranges.length)return;
-    for(const segment of loads)await this.write(segment);
-    await this.control("fence_i");
+    // Preserve only direct RAM writes until verification completes. Reset can
+    // change memory, so capture the halted CPU view after reset and init hooks.
+    const undo=[];
+    try {
+      for(const segment of loads){
+        const {address,data}=segment;
+        const offset=address%4;
+        const before=await this.cpuBytes(address-offset,Math.ceil((offset+data.length)/4)*4);
+        undo.push({address,data:before.subarray(offset,offset+data.length)});
+        await this.write(segment);
+      }
+      await this.control("fence_i");
+    } catch(error) {
+      const failures=[];
+      for(const segment of undo.reverse()){
+        try{await this.write(segment)}catch(e){failures.push(e)}
+      }
+      if(undo.length){
+        try{await this.control("fence_i")}catch(e){failures.push(e)}
+      }
+      if(failures.length)throw new AggregateError([error,...failures],
+        error.message+" · RAM rollback: "+failures.map(e=>e.message).join(", "));
+      throw error;
+    }
     if(!enter)return;
     const {mstatus}=await this.registers(["mstatus"]);
     this.resetOnExit=true;
     await this.setRegisters({mstatus:(mstatus & ~8)>>>0,pc:t.entry});
   }
-  async program(address,data) {
-    const r=await this.client.call("flash",{action:"program",board:this.target.board,address:hex(address),
-      verify:true,erase:true,confirm:true,reset_and_run:false,data_base64:data.toString("base64")});
+  async program(address,data,onProgress) {
+    const r=await this.client.call("flash",{action:"program",board:this.target.plan.backendBoard??this.target.board,address:hex(address),
+      verify:true,erase:true,confirm:true,reset_and_run:false,data_base64:data.toString("base64")},onProgress);
     const report=r.verify_report;
     if(Number(r.base_addr)!==address || r.programmed_bytes!==data.length || !r.verify ||
         report?.total_bytes!==data.length || report.mismatches?.length!==0)
       throw Error(pxText("Flash 写入校验失败 {0}",hex(address)));
+    return r.timings?.acceleration;
   }
-  async loadFlash(loads,windows=flashBanks(this.target)) {
+  async loadFlash(loads,windows=flashBanks(this.target),progress) {
     const t=this.target;
     const banks=[],dirty=[],skipped=[];
     this.resetOnExit=true;
     // Check all bank geometries before issuing the first erase.
     for(const [bank,ranges] of windows){
-      const {geometry}=await this.client.call("flash",{action:"geometry",board:t.board,address:hex(bank.start)});
+      // The MCP board resolver auto-configures XPI only. Bind the built-in
+      // GD32 algorithm by exact order code before querying its geometry.
+      if(bank.loader==="gd32vw553")await this.client.call("flash",{action:"configure_manifest",
+        manifest:JSON.stringify({gd32vw553_code_flash:t.plan.part})});
+      const {geometry}=await this.client.call("flash",{action:"geometry",board:t.plan.backendBoard??t.board,address:hex(bank.start)});
       if(geometry?.sector_size!==bank.sectorSize || !Number.isSafeInteger(geometry.total_size) ||
          ranges.some(r=>r.end>bank.start+geometry.total_size))
         throw Error(bank.name+pxText(" 板载 Flash 容量或扇区大小与加载计划不符"));
       banks.push({name:bank.name,base:hex(bank.start),sectorSize:bank.sectorSize,capacity:geometry.total_size});
+      progress?.compare();
+      const blockSize=["hpm6e00evk","hpm6e8y"].includes(t.plan.backendBoard??t.board)?geometry.block_size:undefined;
       // Compare while the selected loader still maps this bank.
       for(const {start,end} of ranges){
+        let batch;
         for(let address=start;address<end;){
           const limit=t.flashRecovery?.windowEnd?.(address,bank.sectorSize,end)??address+bank.sectorSize;
           const base=address,parts=[];
@@ -748,8 +802,21 @@ class Board extends TargetBoard {
           t.flashRecovery?.merge(address,data,next,loads);
           for(const part of parts){
             const bytes=next.subarray(address-base,address-base+part.length);
-            if(bytes.equals(part))skipped.push(hex(address));
-            else dirty.push({address,data:bytes});
+            const same=bytes.equals(part);
+            if(same){
+              skipped.push(hex(address));
+              batch=undefined;
+            }else{
+              // Keep the boot configuration sector separate. Write batches
+              // high to low, with ascending bytes inside each request.
+              if(!batch){
+                batch={address,parts:[],bank,blockSize};
+                dirty.push(batch);
+              }
+              batch.parts.push(bytes);
+              if(address===bank.start)batch=undefined;
+            }
+            progress?.advance(same?2*part.length:part.length);
             address+=bank.sectorSize;
           }
         }
@@ -757,10 +824,15 @@ class Board extends TargetBoard {
     }
     t.flash={banks,changed:[],skipped:skipped.reverse()};
     if(banks.length===1)Object.assign(t.flash,{sectorSize:banks[0].sectorSize,capacity:banks[0].capacity});
-    for(const {address,data} of dirty.reverse()){
-      await this.program(address,data);
-      t.flash.changed.push(hex(address));
+    const batches=dirty.flatMap(run=>Array.from(flashBatches(run)));
+    for(const {address,parts,length} of batches.reverse()){
+      const data=parts.length===1?parts[0]:Buffer.concat(parts,length);
+      const stats=await this.program(address,data,progress?.program(length));
+      if(stats)(t.flash.operations??=[]).push({address:hex(address),length,...stats});
+      progress?.advance(length);
+      for(let i=parts.length-1;i>=0;i--)t.flash.changed.push(hex(address+i*parts[i].length));
     }
+    progress?.reset();
     await this.resetAndHalt();
   }
   capabilities(iface){
@@ -816,7 +888,7 @@ class Board extends TargetBoard {
     const windows=flashBanks(t);
     const bootFromFlash=t.plan.entryLoad.type==="flash";
     await this.client.init();
-    if(t.flashBreakpoints && windows.size)connection.board=t.board;
+    if(t.flashBreakpoints && windows.size)connection.board=t.plan.backendBoard??t.board;
     const info=await this.client.call("session_open",connection);
     this.opened=true;
     if(!info.interface || !info.opened)throw Error(pxText("ProbeX 没有返回目标连接信息"));
@@ -839,8 +911,10 @@ class Board extends TargetBoard {
     // file-backed RAM ranges afterwards. A Flash LMA copied to a RAM VMA
     // belongs to the boot process, not to the direct RAM writes.
     if(windows.size){
-      await this.loadFlash(payload.flash,windows);
-      await t.flashRecovery?.downloaded();
+      await require("./flash-progress.cjs").withFlashProgress(t,[...windows.values()].flat(),async progress=>{
+        await this.loadFlash(payload.flash,windows,progress);
+        await t.flashRecovery?.downloaded();
+      });
     }
     await this.releaseEbreak();
     // Reset can invalidate local RAM. Finish it before writing and verifying the image.

@@ -30,9 +30,17 @@ const targets = CHIP_DATABASE
     };
   });
 
+// The two order codes use the same 4 MiB SiP on the second XPI pin group.
+for(const t of targets.filter(t=>/^hpm6e8yx(gn|vm)x$/.test(t.board))){
+  Object.assign(t,{backendBoard:"hpm6e8y",flashSizeKB:4096});
+}
+const sip=targets.find(t=>t.board==="hpm6e8yxgnx");
+targets.push({...sip,board:"hpm6e8y",chip:"HPM6E8Y",part:"HPM6E8Y"});
+
 function memory(device,{hart}){
-  const id = device.board;
-  const { loader, xpiBanks = [] } = targetProfile(id);
+  const id = device.board==="hpm6e8y"?sip.board:device.board;
+  const { loader, xpiBanks: banks = [] } = targetProfile(id);
+  const xpiBanks=device.backendBoard==="hpm6e8y"?banks.map(b=>({...b,length:0x400000})):banks;
   const enabled = defaultXpiWindows(xpiBanks);
   // Insight describes on-chip RAM. External memory belongs to the assembled
   // board. Its populated capacity may vary even with the same chip and hart.
@@ -45,7 +53,7 @@ function memory(device,{hart}){
     ...(external?[{name:external.name,start:Number(external.start),end:Number(external.end),
       type:"ram",external:true,uncached:false,bus:Number(external.start)}]:[]),
     ...xpiBanks.filter(bank=>enabled==="both" || enabled===bank.name).map(bank=>({
-      name:bank.name,start:bank.flashBase,end:bank.flashBase+bankStaticLimit(id,bank),
+      name:bank.name,start:bank.flashBase,end:bank.flashBase+(device.backendBoard==="hpm6e8y"?bank.length:bankStaticLimit(id,bank)),
       type:"flash",loader,sectorSize:SECTOR_SIZE
     }))
   ].sort((a,b)=>a.start-b.start);

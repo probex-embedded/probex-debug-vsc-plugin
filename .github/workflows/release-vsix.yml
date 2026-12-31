@@ -7,7 +7,7 @@ on:
       host_tools_ref:
         description: probex-host-tools ref used to build macOS runtimes
         type: string
-        default: ead54de608dcbedd1d17c26c7ec0499857832fbf
+        default: f58637918796980629fd7144362509706ef24bd5
       publish_marketplace:
         description: Publish the selected release tag to Marketplace
         type: boolean
@@ -53,7 +53,7 @@ jobs:
         if: matrix.build_runtime
         with:
           repository: probex-embedded/probex-host-tools
-          ref: ${{ inputs.host_tools_ref || 'ead54de608dcbedd1d17c26c7ec0499857832fbf' }}
+          ref: ${{ inputs.host_tools_ref || 'f58637918796980629fd7144362509706ef24bd5' }}
           submodules: recursive
           path: probex-host-tools
           persist-credentials: false

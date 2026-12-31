@@ -1,0 +1,933 @@
+--- a/third_party/probex-backend/crates/probex-proto/src/responses.rs
++++ b/third_party/probex-backend/crates/probex-proto/src/responses.rs
+@@ -174,6 +174,17 @@
+     pub execute_ms: f64,
+     pub cleanup_ms: f64,
+     pub total_ms: f64,
++    #[serde(default)]
++    pub acceleration: FlashAcceleration,
++}
++
++/// Completed loader operations only. Single-slot programs do not count.
++#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
++pub struct FlashAcceleration {
++    pub ping_pong_batches: u32,
++    pub ping_pong_sectors: u32,
++    pub sba_refills: u32,
++    pub aligned_erase_bytes: u64,
+ }
+
+ /// Log record
+--- a/third_party/probex-backend/crates/probex-core/src/session/mod.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/mod.rs
+@@ -307,6 +307,7 @@
+     dm: Option<DmInfo>,
+
+     /// The target-side flashloader, once a caller has supplied one.
++    flash_acceleration: probex_proto::FlashAcceleration,
+     flash_loader: Option<flashloader::Loader>,
+     flash_runtime: flash_runtime::RuntimeState,
+     flash_store: Option<flash_recovery::Store>,
+@@ -401,6 +402,7 @@
+             watchpoint_capabilities: HashMap::new(),
+             watchpoint_probe_restore: None,
+             dm: None,
++            flash_acceleration: Default::default(),
+             flash_loader: None,
+             flash_runtime: Default::default(),
+             flash_store: None,
+--- a/third_party/probex-backend/crates/probex-core/src/session/flash.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/flash.rs
+@@ -209,7 +209,7 @@
+
+     // Board manifests advertise qualified, noncacheable ILM addresses for SBA. Use
+     // that same physical RAM path for loan restoration, after independently
+-    // proving the mapping. The original backup always uses CPU-local access:
++    // proving the mapping. Back up every probe word via CPU-local access before touching RAM:
+     // a stale/bad alias must never lose the bytes needed to recover from it.
+     fn flashloader_loan_sba(&self, manifest: &flashloader::Manifest) -> Option<u64> {
+         let sba_base = *manifest.loader_sba_bases.get(self.selected_hart as usize)?;
+@@ -264,26 +264,28 @@
+         if workspace % 4 != 0 || manifest.workspace_size < 4 {
+             return Ok(None);
+         }
+-        // Called only after the full CPU-local RAM and register backup. Two
+-        // opposite writes prove visibility, even if a wrong alias initially
+-        // happens to contain the first marker. On any error the caller keeps
+-        // loan_sba=None and restores through the original CPU-local path.
++        self.prove_loan_word(
++            workspace,
++            address + u64::from(workspace - manifest.borrowed_range().base),
++        )?;
++        Ok(Some(address))
++    }
++
++    // Both values must be observed. On failure the caller restores the
++    // borrowed bytes via CPU-local access, never through an unproven alias.
++    fn prove_loan_word(&mut self, workspace: u32, alias: u64) -> Result<(), ProberError> {
+         for marker in [0x474e_4950u32, !0x474e_4950u32] {
+             let bytes = marker.to_le_bytes();
+             self.write_flashloader_ram(workspace.into(), 4, &bytes)?;
+-            let observed = self.read_memory_via(
+-                address + u64::from(workspace - manifest.borrowed_range().base),
+-                4,
+-                4,
+-                probex_proto::MemoryReadMethod::Sba,
+-            )?;
++            let observed =
++                self.read_memory_via(alias, 4, 4, probex_proto::MemoryReadMethod::Sba)?;
+             if observed != bytes {
+                 return Err(ProberError::Protocol(
+                     "Flash loader RAM SBA alias did not verify before execution".into(),
+                 ));
+             }
+         }
+-        Ok(Some(address))
++        Ok(())
+     }
+
+     fn write_flashloader_bytes(&mut self, address: u64, bytes: &[u8]) -> Result<(), ProberError> {
+@@ -450,6 +452,10 @@
+         )
+     }
+
++    pub fn flash_acceleration(&self) -> probex_proto::FlashAcceleration {
++        self.flash_acceleration
++    }
++
+     fn flash_inner<F>(
+         &mut self,
+         image: &[u8],
+@@ -461,6 +467,7 @@
+     where
+         F: FnMut(FlashPhase, usize, usize) -> Result<(), ProberError>,
+     {
++        self.flash_acceleration = Default::default();
+         self.check_flash_programming()?;
+         if self.interface_info.is_none() {
+             return Err(ProberError::NotInitialized);
+@@ -590,17 +597,29 @@
+         &mut self,
+         body: impl FnOnce(&mut Self, &flashloader::Loader, u32) -> Result<T, ProberError>,
+     ) -> Result<T, ProberError> {
++        self.loader_loan(false, |s, loader, hart, _| body(s, loader, hart))
++    }
++
++    pub(super) fn loader_loan<T>(
++        &mut self,
++        patch: bool,
++        body: impl FnOnce(&mut Self, &flashloader::Loader, u32, Option<u64>) -> Result<T, ProberError>,
++    ) -> Result<T, ProberError> {
+         self.check_flash_execution()?;
+         if self.interface_info.is_none() {
+             return Err(ProberError::NotInitialized);
+         }
+-        let loader = self
++        let mut loader = self
+             .flash_loader
+             .clone()
+             .ok_or(ProberError::NotImplemented {
+                 operation: "flash erase (no flashloader installed for this target)".into(),
+             })?;
+         let hart = self.selected_hart;
++        let compact = patch
++            && hart == 0
++            && self.flashloader_loan_sba(loader.manifest()).is_some()
++            && loader.compact_xpi_patch();
+
+         let halted = self.halt(hart)?;
+         if halted.hart != hart
+@@ -615,16 +634,45 @@
+         }
+         let registers = self.save_flashloader_registers(&loader)?;
+         let range = loader.borrowed_range();
+-        let saved = self.read_flashloader_ram(u64::from(range.base), 4, range.len as usize)?;
+-
++        // Until the alias is proven the *only* modified RAM is the first
++        // word. Keep its CPU-local backup in the normal recovery path even
++        // if the marker transfer or the subsequent full snapshot fails.
++        let len = range.len as usize;
++        let mut saved =
++            self.read_flashloader_ram(u64::from(range.base), 4, if compact { 4 } else { len })?;
+         let mut loan_sba = None;
+         let mut deinit_pending = false;
+         let outcome = (|| -> Result<T, ProberError> {
+-            loan_sba = self.verify_flashloader_loan_sba(loader.manifest())?;
+-            loader.upload(self)?;
++            if compact {
++                use probex_proto::MemoryReadMethod::Sba;
++                let alias = self
++                    .flashloader_loan_sba(loader.manifest())
++                    .ok_or_else(|| ProberError::Protocol("missing patch ILM alias".into()))?;
++                self.prove_loan_word(range.base, alias)?;
++                let mut snapshot = self.read_memory_via(alias, 4, len, Sba)?;
++                if snapshot.len() != len || snapshot[..4] != (!0x474e_4950u32).to_le_bytes() {
++                    return Err(ProberError::Protocol("invalid patch RAM snapshot".into()));
++                }
++                // The marker occupies the first instruction. Include it in
++                // the upload even if the original first word matched.
++                let image = loader.image();
++                let end = image
++                    .chunks_exact(4)
++                    .zip(snapshot.chunks_exact(4))
++                    .rposition(|(want, old)| want != old)
++                    .map_or(4, |i| (i + 1) * 4);
++                snapshot[..4].copy_from_slice(&saved);
++                saved = snapshot;
++                loan_sba = Some(alias);
++                self.write_memory_via(alias, 4, &image[..end], Sba)?;
++                self.fence_i(loader.manifest().xlen_bytes)?;
++            } else {
++                loan_sba = self.verify_flashloader_loan_sba(loader.manifest())?;
++                loader.upload(self)?;
++            }
+             deinit_pending = true;
+             loader.initialize(self, hart)?;
+-            body(self, &loader, hart)
++            body(self, &loader, hart, loan_sba.filter(|_| compact))
+         })();
+
+         self.finish_flash_loader(
+@@ -1064,6 +1112,14 @@
+                      flash is now neither the old image nor the new one",
+                         this
+                     )));
++                }
++                // Count only successful, wholly block-aligned loader erases.
++                if block > sector
++                    && block.is_power_of_two()
++                    && (cursor - flash_base) % block == 0
++                    && this % block == 0
++                {
++                    self.flash_acceleration.aligned_erase_bytes += this;
+                 }
+                 cursor += this;
+                 erased = (erased + this.div_ceil(sector)).min(sectors);
+--- a/third_party/probex-backend/crates/probex-core/src/session/flash_delta.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/flash_delta.rs
+@@ -326,6 +326,7 @@
+         {
+             return Err(error("Flash pipeline workspace SBA alias did not verify"));
+         }
++        let mut refills = 0;
+         let status = loader.call_with_service(
+             self,
+             hart,
+@@ -374,6 +375,7 @@
+                             &((index + 1) as u32).to_le_bytes(),
+                             MemoryReadMethod::Sba,
+                         )?;
++                        refills += 1;
+                     }
+                     Ok(())
+                 })();
+@@ -395,6 +397,11 @@
+             return Err(error(format!(
+                 "Flash ping-pong failed or incomplete: {status:#x}"
+             )));
++        }
++        if refills > 0 {
++            self.flash_acceleration.ping_pong_batches += 1;
++            self.flash_acceleration.ping_pong_sectors += word(&raw, 16)?;
++            self.flash_acceleration.sba_refills += refills;
+         }
+         Ok(())
+     }
+--- a/crates/probex-runtime/src/engine/flash_timing.rs
++++ b/crates/probex-runtime/src/engine/flash_timing.rs
+@@ -27,6 +27,7 @@
+     pub(super) fn timings(&self) -> Option<FlashTimings> {
+         let (execute, cleanup, done) = (self.execute?, self.cleanup?, self.done?);
+         Some(FlashTimings {
++            acceleration: Default::default(),
+             setup_ms: execute.as_secs_f64() * 1000.0,
+             execute_ms: cleanup.checked_sub(execute)?.as_secs_f64() * 1000.0,
+             cleanup_ms: done.checked_sub(cleanup)?.as_secs_f64() * 1000.0,
+--- a/crates/probex-runtime/src/engine/handlers.rs
++++ b/crates/probex-runtime/src/engine/handlers.rs
+@@ -1591,7 +1591,11 @@
+         // 5. No conversion needed: `VerifyReport` and `VerifyMismatch` are
+         //    defined once, in `probex-core-client`, and `probex-core`
+         //    re-exports them.
+-        Ok((result, clock.timings()))
++        let mut timings = clock.timings();
++        if let Some(stats) = &mut timings {
++            stats.acceleration = self.core_session.flash_acceleration();
++        }
++        Ok((result, timings))
+     }
+
+     /// Write to an RTT down channel.
+--- a/third_party/probex-backend/crates/probex-core/src/session/flash_runtime.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/flash_runtime.rs
+@@ -139,6 +139,17 @@
+     fn capacity(&self) -> u32;
+     fn sector_size(&self) -> u32;
+     fn in_flight(&self) -> bool;
++    fn elf_plan(&self) -> bool {
++        false
++    }
++    fn read_edit(
++        &mut self,
++        session: &mut Session,
++        address: u32,
++        length: usize,
++    ) -> Result<Vec<u8>, ProberError> {
++        self.read(session, address, length)
++    }
+     fn read(
+         &mut self,
+         session: &mut Session,
+@@ -164,6 +175,11 @@
+     loader: super::flashloader::Loader,
+     hart: u32,
+     workspace: u32,
++    workspace_sba: Option<u64>,
++    // Exists only for this halted edit transaction. Never consulted by
++    // physical verification, rollback, or a subsequent edit.
++    staged_sector: Option<u32>,
++    planned: std::collections::BTreeMap<u32, Vec<u8>>,
+     workspace_size: u32,
+     pub flash_base: u32,
+     pub capacity: u32,
+@@ -341,7 +357,7 @@
+             }
+         }
+         self.ensure_hart(selected)?;
+-        let outcome = self.with_flash_loader(|session, loader, hart| {
++        let outcome = self.loader_loan(true, |session, loader, hart, alias| {
+             let manifest = loader.manifest();
+             let workspace = manifest.workspace_address()?;
+             let (geometry, flash_end) = session.checked_flash_geometry(loader, hart, false)?;
+@@ -358,6 +374,9 @@
+                 loader: loader.clone(),
+                 hart,
+                 workspace,
++                staged_sector: None,
++                planned: Default::default(),
++                workspace_sba: alias.map(|base| base + u64::from(workspace)),
+                 workspace_size: manifest.workspace_size,
+                 flash_base: manifest.flash_base,
+                 capacity,
+@@ -719,6 +738,81 @@
+     }
+ }
+
++fn overlay_active_traps(
++    base: u32,
++    bytes: &mut [u8],
++    points: &std::collections::BTreeMap<u32, super::flash_breakpoints::FlashPoint>,
++) {
++    // A 32-bit instruction may start two bytes before this sector.
++    for (&pc, point) in points.range(base.saturating_sub(2)..) {
++        if u64::from(pc) >= u64::from(base) + bytes.len() as u64 {
++            break;
++        }
++        if !point.enabled {
++            continue;
++        }
++        for (i, &value) in super::breakpoints::software_patch(point.original.len())
++            .iter()
++            .enumerate()
++        {
++            if let Some(offset) = (u64::from(pc) + i as u64).checked_sub(u64::from(base)) {
++                if let Some(b) = bytes.get_mut(offset as usize) {
++                    *b = value;
++                }
++            }
++        }
++    }
++}
++
++impl UnifiedFlash {
++    fn plan_sector(&mut self, session: &mut Session, base: u32) -> Result<bool, ProberError> {
++        if self.planned.contains_key(&base) {
++            return Ok(true);
++        }
++        let size = self.sector_size;
++        let Some(image) = crate::launch_bytes(base, size as usize) else {
++            return Ok(false);
++        };
++        let mut before = image.to_vec();
++        overlay_active_traps(base, &mut before, &session.flash_runtime.points);
++        self.staged_sector = None;
++        let compact = self
++            .loader
++            .manifest()
++            .has_entry(super::flashloader::Entry::PatchSector);
++        let result_at = if compact {
++            self.workspace + size
++        } else {
++            self.workspace
++        };
++        // Compare against physical NOR, including all old traps, before
++        // committing the before-image to the durable recovery journal.
++        self.in_flight = true;
++        let status = self.loader.call_owned(
++            session,
++            self.hart,
++            super::flashloader::Entry::VerifyChecksum,
++            &[base - self.flash_base, size, result_at],
++        )?;
++        self.in_flight = false;
++        if status != 0 {
++            return Err(error(format!("patch CRC failed at {base:#x}: {status:#x}")));
++        }
++        let word = session.read_flashloader_ram(result_at.into(), 4, 4)?;
++        let matched = word == super::crc32(&before).to_le_bytes();
++        if std::env::var_os("PROBEX_FLASH_BP_TRACE").is_some() {
++            eprintln!("bp-plan {base:#x} elf={matched}");
++        }
++        if matched {
++            if compact {
++                self.staged_sector = Some(base);
++            }
++            self.planned.insert(base, before);
++        }
++        Ok(matched)
++    }
++}
++
+ impl PatchBackend for UnifiedFlash {
+     fn flash_base(&self) -> u32 {
+         self.flash_base
+@@ -732,12 +826,50 @@
+     fn in_flight(&self) -> bool {
+         self.in_flight
+     }
+-    fn read(
++    fn elf_plan(&self) -> bool {
++        self.workspace_sba.is_some()
++            && self.sector_size == 4096
++            && self.page_size == 256
++            && self.workspace_size >= 4096
++            && self
++                .loader
++                .manifest()
++                .has_entry(super::flashloader::Entry::VerifyChecksum)
++    }
++    fn read_edit(
+         &mut self,
+         session: &mut Session,
+         address: u32,
+         length: usize,
+     ) -> Result<Vec<u8>, ProberError> {
++        if !self.elf_plan()
++            || address < self.flash_base
++            || u64::from(address) + length as u64
++                > u64::from(self.flash_base) + u64::from(self.capacity)
++        {
++            return self.read(session, address, length);
++        }
++        let mut result = Vec::with_capacity(length);
++        while result.len() < length {
++            let here = address + result.len() as u32;
++            let offset = (here - self.flash_base) % self.sector_size;
++            let base = here - offset;
++            let count = (length - result.len()).min((self.sector_size - offset) as usize);
++            if !self.plan_sector(session, base)? {
++                return self.read(session, address, length);
++            }
++            result
++                .extend_from_slice(&self.planned[&base][offset as usize..offset as usize + count]);
++        }
++        Ok(result)
++    }
++    fn read(
++        &mut self,
++        session: &mut Session,
++        address: u32,
++        length: usize,
++    ) -> Result<Vec<u8>, ProberError> {
++        self.staged_sector = None;
+         if address & 3 != 0 || length % 4 != 0 {
+             return Err(error("read must be word aligned"));
+         }
+@@ -772,7 +904,18 @@
+                     address + data.len() as u32
+                 )));
+             }
+-            data.extend(session.read_flashloader_ram(u64::from(self.workspace), 4, count)?);
++            // Entry::Read still obtains coherent NOR bytes through BootROM.
++            // Only its halted, noncacheable ILM staging buffer uses SBA.
++            let bytes = match self.workspace_sba {
++                Some(base) => {
++                    session.read_memory_via(base, 4, count, probex_proto::MemoryReadMethod::Sba)?
++                }
++                None => session.read_flashloader_ram(u64::from(self.workspace), 4, count)?,
++            };
++            if bytes.len() != count {
++                return Err(error("short Flash patch buffer read"));
++            }
++            data.extend(bytes);
+         }
+         Ok(data)
+     }
+@@ -793,6 +936,92 @@
+             .is_none_or(|e| e > self.capacity)
+         {
+             return Err(error("sector write outside Flash geometry"));
++        }
++        // Consume once before any mutation. A rollback always transmits
++        // the complete journal image, even after a partial failed write.
++        let ready = self.staged_sector.take() == Some(address);
++        let mut staged = false;
++        if let (Some(before), Some(alias)) = (self.planned.remove(&address), self.workspace_sba) {
++            let start = before
++                .iter()
++                .zip(bytes)
++                .position(|(a, b)| a != b)
++                .unwrap_or(0)
++                & !3;
++            let end = before
++                .iter()
++                .zip(bytes)
++                .rposition(|(a, b)| a != b)
++                .map_or(bytes.len(), |i| (i + 4) & !3);
++            if end - start <= 64 {
++                // A CRC of a different sector or any physical read invalidates the buffer.
++                if !ready {
++                    self.in_flight = true;
++                    let status = self.loader.call_owned(
++                        session,
++                        self.hart,
++                        super::flashloader::Entry::Read,
++                        &[self.workspace, offset, self.sector_size],
++                    )?;
++                    self.in_flight = false;
++                    if status != 0 {
++                        return Err(error(format!(
++                            "patch staging failed at {address:#x}: {status:#x}"
++                        )));
++                    }
++                }
++                session.write_memory_via(
++                    alias + start as u64,
++                    4,
++                    &bytes[start..end],
++                    probex_proto::MemoryReadMethod::Sba,
++                )?;
++                staged = true;
++                if std::env::var_os("PROBEX_FLASH_BP_TRACE").is_some() {
++                    eprintln!("bp-stage {address:#x} bytes={}", end - start);
++                }
++            }
++        }
++        if staged
++            && self
++                .loader
++                .manifest()
++                .has_entry(super::flashloader::Entry::PatchSector)
++        {
++            // The transient entry erases, programs, poisons the staging
++            // buffer and reads NOR back. Always compare every byte on host.
++            let alias = self
++                .workspace_sba
++                .ok_or_else(|| error("missing patch alias"))?;
++            self.in_flight = true;
++            let status = self.loader.call_owned(
++                session,
++                self.hart,
++                super::flashloader::Entry::PatchSector,
++                &[offset, self.workspace, self.sector_size],
++            )?;
++            self.in_flight = false;
++            if status != 0 {
++                return Err(error(format!(
++                    "sector patch failed at {address:#x}: {status:#x}"
++                )));
++            }
++            let readback = session.read_memory_via(
++                alias,
++                4,
++                bytes.len(),
++                probex_proto::MemoryReadMethod::Sba,
++            )?;
++            if readback != bytes {
++                return Err(error(format!("sector {address:#x} readback mismatch")));
++            }
++            if std::env::var_os("PROBEX_FLASH_BP_TRACE").is_some() {
++                eprintln!(
++                    "bp-transient {address:#x} reuse={ready} verified={}",
++                    readback.len()
++                );
++            }
++            return Ok(());
+         }
+         self.in_flight = true;
+         let status = self.loader.call_owned(
+@@ -822,7 +1051,17 @@
+             if part.iter().all(|&b| b == 0xff) {
+                 continue;
+             }
+-            session.write_flashloader_ram(u64::from(self.workspace), 4, part)?;
++            if !staged {
++                match self.workspace_sba {
++                    Some(base) => session.write_memory_via(
++                        base,
++                        4,
++                        part,
++                        probex_proto::MemoryReadMethod::Sba,
++                    )?,
++                    None => session.write_flashloader_ram(u64::from(self.workspace), 4, part)?,
++                }
++            }
+             self.in_flight = true;
+             let status = self.loader.call_owned(
+                 session,
+--- a/third_party/probex-backend/crates/probex-core/src/session/flashloader/mod.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/flashloader/mod.rs
+@@ -175,6 +175,17 @@
+         }
+     }
+
++    pub(super) fn compact_xpi_patch(&mut self) -> bool {
++        let image = include_bytes!("../../../../../flashloader/unified/xpi-patch-loader.bin");
++        let mut manifest = self.manifest.clone();
++        if !manifest.compact_xpi_patch() || manifest.check_image(image).is_err() {
++            return false;
++        }
++        self.manifest = manifest;
++        self.image = image.to_vec();
++        true
++    }
++
+     pub fn manifest(&self) -> &Manifest {
+         &self.manifest
+     }
+@@ -214,6 +225,7 @@
+                 args.extend_from_slice(extra);
+             }
+             Entry::Program
++            | Entry::PatchSector
+             | Entry::ProgramPingPong
+             | Entry::Read
+             | Entry::VerifyChecksum
+--- a/third_party/probex-backend/crates/probex-core/src/session/flashloader/call_tests.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/flashloader/call_tests.rs
+@@ -200,7 +200,10 @@
+             }
+             0x27 | 0x28 => {
+                 let address = u64::from_le_bytes(p[4..12].try_into().unwrap()) as usize;
+-                let at = address.checked_sub(0x0100_0000).unwrap_or(address);
++                let at = address
++                    .checked_sub(0x0118_0000)
++                    .or_else(|| address.checked_sub(0x0100_0000))
++                    .unwrap_or(address);
+                 let len = usize::from(u16::from_le_bytes([p[2], p[3]])) * usize::from(p[1]);
+                 if p[0] == 0x27 {
+                     let mut reply = vec![p[0], 0];
+@@ -569,3 +572,32 @@
+     assert!(wait(&mut session, &model, 10).is_err());
+     assert_eq!(model.lock().unwrap().frames, [vec![0x0c, 4, 8, 0, 0, 0]]);
+ }
++
++#[test]
++fn flash_patch_compaction_is_local_and_preserves_stack_and_guard() {
++    let mut original = loader();
++    assert!(!original.compact_xpi_patch());
++    original.manifest.loader_sba_bases = vec![0x0118_0000];
++    let mut patch = original.clone();
++    assert!(patch.compact_xpi_patch());
++    assert!(!patch.compact_xpi_patch());
++    assert_eq!(original.borrowed_range().len, 0x50a0);
++    assert_eq!(patch.borrowed_range().len, 0x2670);
++    let m = patch.manifest();
++    assert!(m.workspace_size >= 4096);
++    assert_eq!(m.workspace_address + m.workspace_size, m.stack_address);
++    for entry in [
++        Entry::Init,
++        Entry::GetInfo,
++        Entry::Read,
++        Entry::Erase,
++        Entry::Program,
++        Entry::Deinit,
++    ] {
++        let sp = m.stack_pointer(entry).unwrap();
++        assert_eq!(sp - m.stack_address, 0xfb0);
++        assert_eq!(m.borrowed_range().len - sp, 16);
++    }
++    original.manifest.image_sha256.clear();
++    assert!(!original.compact_xpi_patch());
++}
+--- a/third_party/probex-backend/crates/probex-flash-meta/src/manifest.rs
++++ b/third_party/probex-backend/crates/probex-flash-meta/src/manifest.rs
+@@ -29,6 +29,7 @@
+     Erase,
+     Program,
+     ProgramPingPong,
++    PatchSector,
+     Read,
+     GetInfo,
+     EraseChip,
+@@ -48,6 +49,7 @@
+             Entry::Init => "init",
+             Entry::Erase => "erase",
+             Entry::Program => "program",
++            Entry::PatchSector => "patch_sector",
+             Entry::ProgramPingPong => "program_ping_pong",
+             Entry::Read => "read",
+             Entry::GetInfo => "get_info",
+@@ -398,6 +400,50 @@
+         Ok(self.load_address + parse_u32(&spec.entry_offset, entry.key())?)
+     }
+
++    /// Private copy for single-sector edits. Keep the complete original
++    /// stack allocation, guard and board parameters. No streaming entries.
++    pub fn compact_xpi_patch(&mut self) -> bool {
++        if self.image_sha256 != "2293508c0693867bcba9170ac9d3fd10bee033082cf8e635ef52334fb6d71fdf"
++            || self.code_flash.is_some()
++            || self.loader_sba_bases != [0x0118_0000]
++            || self.load_address != 0
++            || self.workspace_address != 0x1050
++            || self.workspace_size != 0x3090
++            || self.stack_address != 0x40e0
++            || self.borrowed.len != 0x50a0
++            || self
++                .entries
++                .values()
++                .any(|spec| spec.stack_pointer != "0x00005090")
++        {
++            return false;
++        }
++        let Some(mut patch) = self.entries.get("erase").cloned() else {
++            return false;
++        };
++        patch.entry_offset = "0x30".into();
++        patch.completion_offset = "0x34".into();
++        patch.timeout_seconds = patch.timeout_seconds.saturating_add(2);
++        self.entries.retain(|k, _| {
++            matches!(
++                k.as_str(),
++                "init" | "erase" | "program" | "read" | "get_info" | "deinit" | "verify_checksum"
++            )
++        });
++        self.entries.insert("patch_sector".into(), patch);
++        self.image_file = "xpi-patch-loader.bin".into();
++        self.image_sha256 =
++            "a363be5d53f68f3f86cf7be47e9ba57bdb2d3df46257dddf7231ec2ea14cf5e1".into();
++        self.workspace_address = 0x6a0;
++        self.workspace_size = 0x1010;
++        self.stack_address = 0x16b0;
++        self.borrowed.len = 0x2670;
++        for spec in self.entries.values_mut() {
++            spec.stack_pointer = "0x2660".into();
++        }
++        true
++    }
++
+     pub fn stack_pointer(&self, entry: Entry) -> Result<u32, ManifestError> {
+         parse_u32(&self.spec(entry)?.stack_pointer, "stack_pointer")
+     }
+--- a/third_party/probex-backend/crates/probex-core/src/session/flash_runtime_tests.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/flash_runtime_tests.rs
+@@ -905,6 +905,7 @@
+         erase_off: u32,
+         program_off: u32,
+         read_off: u32,
++        crc_off: u32,
+         workspace: usize,
+     }
+     impl TunnelTransport for UnifiedMock {
+@@ -952,12 +953,12 @@
+                         off += 3 + w;
+                     }
+                 }
+-                0x12 | 0x1e => {
++                0x12 | 0x1e | 0x27 => {
+                     let len = p[1] as usize * u16::from_le_bytes([p[2], p[3]]) as usize;
+                     let addr = u64::from_le_bytes(p[4..12].try_into().unwrap()) as usize;
+                     reply.extend_from_slice(&self.ram[addr..addr + len]);
+                 }
+-                0x13 | 0x1f => {
++                0x13 | 0x1f | 0x28 => {
+                     let addr = u64::from_le_bytes(p[4..12].try_into().unwrap()) as usize;
+                     self.ram[addr..addr + p[12..].len()].copy_from_slice(&p[12..]);
+                 }
+@@ -977,6 +978,9 @@
+                         for (dst, src) in self.flash[a1..a1 + a3].iter_mut().zip(buf) {
+                             *dst &= src;
+                         }
++                    } else if pc == self.crc_off {
++                        let crc = super::super::crc32(&self.flash[a1..a1 + a2]);
++                        self.ram[a3..a3 + 4].copy_from_slice(&crc.to_le_bytes());
+                     } else if pc == self.read_off {
+                         // read(flash_base, dst_buf, offset, size)
+                         self.ram[a1..a1 + a3].copy_from_slice(&self.flash[a2..a2 + a3]);
+@@ -1053,6 +1057,10 @@
+         erase_off,
+         program_off,
+         read_off,
++        crc_off: loader
++            .plan(Entry::VerifyChecksum, &[])
++            .unwrap()
++            .entry_address,
+         workspace: workspace as usize,
+     }));
+     let mut session = Session::new(Box::new(Shared(mock.clone())));
+@@ -1061,7 +1069,9 @@
+         minor: 28,
+         transport: 1,
+         generation: 0,
+-        capabilities: crate::protocol::CAP_MEMORY_METHOD | crate::CAP_PROGBUF_MEMORY,
++        capabilities: crate::protocol::CAP_MEMORY_METHOD
++            | crate::CAP_PROGBUF_MEMORY
++            | crate::protocol::CAP_MEMORY_SBA_ONLY,
+         capabilities_ext: [0; 3],
+         busy_response_count: None,
+         idcode: 0,
+@@ -1072,6 +1082,9 @@
+     session.xlen = Some(32);
+     session.configured_transport = Some((1, 25_000_000));
+     let mut backend = UnifiedFlash {
++        staged_sector: None,
++        planned: Default::default(),
++        workspace_sba: None,
+         loader,
+         hart: 0,
+         workspace,
+@@ -1101,4 +1114,62 @@
+         .to_string();
+     assert!(err.contains("readback mismatch"), "{err}");
+     assert!(!backend.in_flight);
+-}
++
++    // Isolated synthetic launch range, distinct from the default mock bank.
++    let base = 0x80f0_0000;
++    backend.flash_base = base;
++    backend.workspace_sba = Some(workspace.into());
++    crate::set_launch_image(vec![(base, sector.clone()), (base + 4096, vec![0; 16])]);
++    mock.lock().unwrap().corrupt_read = false;
++    assert_eq!(backend.read_edit(&mut session, base, 4096).unwrap(), sector);
++    assert!(backend.planned.contains_key(&base));
++    let mut patched = sector.clone();
++    patched[2..6].copy_from_slice(&[0x73, 0, 0x10, 0]);
++    backend.write_sector(&mut session, base, &patched).unwrap();
++    assert!(backend.planned.is_empty());
++    assert_eq!(mock.lock().unwrap().flash[..4096], patched);
++    // Physical bytes no longer match the ELF. Preserve the external change.
++    assert_eq!(
++        backend.read_edit(&mut session, base, 4096).unwrap(),
++        patched
++    );
++    assert!(backend.planned.is_empty());
++    assert_eq!(
++        backend.read_edit(&mut session, base + 4096, 4096).unwrap(),
++        vec![0u8; 4096]
++    );
++    assert!(backend.planned.is_empty());
++    // Even a cached plan must never stand in for physical verification.
++    backend.planned.insert(base, patched);
++    mock.lock().unwrap().corrupt_read = true;
++    let err = backend
++        .write_sector(&mut session, base, &sector)
++        .unwrap_err();
++    assert!(err.to_string().contains("readback mismatch"), "{err}");
++    assert!(backend.planned.is_empty());
++    mock.lock().unwrap().corrupt_read = false;
++    backend.write_sector(&mut session, base, &sector).unwrap();
++    assert_eq!(mock.lock().unwrap().flash[..4096], sector);
++}
++
++#[test]
++fn flash_plan_keeps_enabled_traps_across_both_sector_edges() {
++    let mut points = std::collections::BTreeMap::new();
++    for (pc, enabled, len) in [
++        (0xffe, true, 4),
++        (0x1002, true, 2),
++        (0x1004, false, 2),
++        (0x1006, true, 4),
++    ] {
++        points.insert(
++            pc,
++            super::super::flash_breakpoints::FlashPoint {
++                original: vec![0; len],
++                enabled,
++            },
++        );
++    }
++    let mut part = [0xff; 8];
++    overlay_active_traps(0x1000, &mut part, &points);
++    assert_eq!(part, [0x10, 0, 2, 0x90, 0xff, 0xff, 0x73, 0]);
++}
+--- a/third_party/probex-backend/crates/probex-core/src/session/flashloader/call_tests/flash_delta_tests.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/flashloader/call_tests/flash_delta_tests.rs
+@@ -840,3 +840,44 @@
+         );
+     }
+ }
++
++#[test]
++fn flash_patch_loan_always_restores_fresh_bytes_and_rejects_bad_alias() {
++    for bad in [false, true] {
++        let mut l = loader();
++        l.manifest.loader_sba_bases = vec![0x0118_0000];
++        let (mut s, model) = session_with_loader(l.clone(), false);
++        assert!(l.compact_xpi_patch());
++        for round in 0..2 {
++            let original = {
++                let mut m = model.lock().unwrap();
++                m.bad_alias_read = bad;
++                m.ram.fill(0x57 + round);
++                m.ram[..l.image().len()].copy_from_slice(l.image());
++                m.ram[32] ^= round;
++                m.frames.clear();
++                m.ram.clone()
++            };
++            let result = s.loader_loan(true, |_, _, _, alias| {
++                assert_eq!(alias, Some(0x0118_0000));
++                let m = model.lock().unwrap();
++                assert_eq!(&m.ram[..l.image().len()], l.image());
++                let bytes: usize = m
++                    .frames
++                    .iter()
++                    .filter(|p| p[0] == 0x28)
++                    .map(|p| p.len() - 12)
++                    .sum();
++                assert_eq!(bytes, if round == 0 { 4 } else { 36 });
++                Ok(())
++            });
++            assert_eq!(result.is_err(), bad, "{result:?}");
++            let m = model.lock().unwrap();
++            assert!(m.ram == original);
++            if bad {
++                assert!(m.flash.as_ref().unwrap().calls.is_empty());
++                assert!(!m.frames.iter().any(|p| p[0] == 0x28));
++            }
++        }
++    }
++}
+--- a/third_party/probex-backend/crates/probex-core/src/session/flash_breakpoints.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/flash_breakpoints.rs
+@@ -33,6 +33,7 @@
+ // re-enabling must inspect the physical trap, never the logical code image.
+ fn original_instruction(session:&mut Session, runtime:&mut dyn PatchBackend, address:u32)
+     -> Result<Vec<u8>,ProberError> {
++    if runtime.elf_plan(){return instruction(session,runtime,address);}
+     if let Some(pair)=crate::launch_bytes(address,2){
+         let half=u16::from_le_bytes([pair[0],pair[1]]);
+         let width=software_instruction_width(u32::from(half))?;
+@@ -47,12 +48,12 @@
+     address: u32,
+ ) -> Result<Vec<u8>, ProberError> {
+     let aligned = address & !3;
+-    let first = runtime.read(session, aligned, 4)?;
++    let first = runtime.read_edit(session, aligned, 4)?;
+     let offset = (address - aligned) as usize;
+     let half = u16::from_le_bytes(first[offset..offset + 2].try_into().unwrap());
+     let width = software_instruction_width(u32::from(half))?;
+     let bytes = if offset + width > 4 {
+-        runtime.read(session, aligned, 8)?
++        runtime.read_edit(session, aligned, 8)?
+     } else {
+         first
+     };
+@@ -796,7 +797,7 @@
+                     runtime.capacity(),
+                     runtime.sector_size(),
+                     &patches,
+-                    |address, length| runtime.read(session, address, length),
++                    |address, length| runtime.read_edit(session, address, length),
+                 )
+                 .map_err(|e| error(format!("sector planning failed: {e:?}")))?;
+                 for write in &writes {

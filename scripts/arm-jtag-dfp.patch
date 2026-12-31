@@ -291,27 +291,6 @@
              Err(e) => { let _ = self.clone().detach(session, true); Err(e) }
          }
      }
---- a/third_party/probex-backend/crates/probex-cortex/src/apv2.rs
-+++ b/third_party/probex-backend/crates/probex-cortex/src/apv2.rs
-@@ -43,7 +43,8 @@
-     }
- 
-     pub fn validate(self, swd: bool, secure: bool) -> Result<Self, String> {
--        if !swd || !secure {
-+        // Only guarded board profiles require a specific SWD DPIDR.
-+        if (!swd && self.guard.is_some()) || !secure {
-             return Err("Unsupported transport or security view for this APv2 route".into());
-         }
-         Ok(self)
-@@ -264,7 +265,7 @@
-         selected
-             .verify(None, |_| panic!("unexpected board read"), str::to_owned)
-             .unwrap();
--        assert!(selected.validate(false, true).is_err());
-+        assert_eq!(selected.validate(false, true).unwrap().base, selected.base);
-         assert!(selected.validate(true, false).is_err());
-         assert!(route("<device><debug __ap='3'/></device>", None).is_none());
-         assert!(route(
 --- a/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
 +++ b/third_party/probex-backend/crates/probex-cortex/src/programmer.rs
 @@ -6894,6 +6894,7 @@

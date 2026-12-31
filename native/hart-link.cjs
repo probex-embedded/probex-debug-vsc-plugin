@@ -25,7 +25,7 @@ class HartLink extends ProbeLink {
       get closed(){return client.closed},
       onDisconnect:fn=>client.onDisconnect?.(fn),
       init:()=>link.initialized??=client.init(),
-      async call(name,args={}){
+      async call(name,args={},onProgress){
         // Both callbacks can issue more requests through this port.
         if(name==="breakpoints" && ["set_bp","set_wp"].includes(args.action))
           await port.beforePoint?.();
@@ -58,7 +58,7 @@ class HartLink extends ProbeLink {
             if(result.selected_hart!==hart)throw pxText.error("无法确认 Hart {0} 状态",hart);
             link.selected=hart;
           }
-          const result=await client.call(name,args);
+          const result=await client.call(name,args,onProgress);
           if(name==="breakpoints" && result.trigger_receipts)await port.saveTriggers?.(result.trigger_receipts);
           return result;
         });

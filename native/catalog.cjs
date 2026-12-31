@@ -3,7 +3,7 @@
 const {text:pxText}=require("../prototype/i18n.js");
 const {architecture}=require("./architectures.cjs");
 const {capabilities,operations}=require("./drivers.cjs");
-const providers={pack:require("./providers/pack.cjs"),hpm:require("./providers/hpm.cjs"),cortex:require("./providers/cortex.cjs")};
+const providers={pack:require("./providers/pack.cjs"),hpm:require("./providers/hpm.cjs"),cortex:require("./providers/cortex.cjs"),gd32:require("./providers/gd32.cjs")};
 
 // Local target ids include their catalog identity. Part and marketing names
 // are not unique, and an AP and a Hart must never be chosen by the same number.

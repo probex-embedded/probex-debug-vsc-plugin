@@ -55,7 +55,11 @@ fn main() {
         let loaders: Vec<_> = d.flash_banks[..first_sequence].iter().zip(&original.banks).map(|(bank, live)| {
             doc.loaders.get(&bank.loader_id).map(|l| json!({
                 "port":live.bus_session().map(|b| b.security_port),
-                "sectors":l.sector_regions,"external":l.external_flash,
+                // A shared FLM id can have density-specific erase boundaries.
+                "sectors":catalog.loader(live).map(|loader| loader.regions.into_iter()
+                    .map(|(offset, sector_size)| json!({ "offset":offset, "sector_size":sector_size }))
+                    .collect::<Vec<_>>()).map(|regions| json!(regions))
+                    .unwrap_or_else(|_| json!(l.sector_regions)),"external":l.external_flash,
                 "page":l.page_size,"erased":l.erased_byte
             }))
         }).collect();

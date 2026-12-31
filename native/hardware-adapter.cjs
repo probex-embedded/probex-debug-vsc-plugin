@@ -923,7 +923,7 @@ class HardwareAdapter {
         if(!streaming && !this.controlWaiting && await this.live.poll()) this.onChange(this,"instruments");
         this.schedule();
       } catch(e) {await this.recover(e)}
-    }),immediate?0:this.live.window?this.live.observeDelay:Math.min(12,this.live.observeDelay??12));
+    }),immediate || (resume && this.board.flashPoints?.size)?0:this.live.window?this.live.observeDelay:Math.min(12,this.live.observeDelay??12));
   }
   setSignals(names) {
     return this.enqueue(()=>{
@@ -1281,7 +1281,12 @@ class HardwareAdapter {
         }
       case "disassemble":return reply(disassemble(t,a));
     }
-    if(cmd==="scopes" && s.phase==="detached")return reply({scopes:[]});
+    // VS Code can queue scopes behind continue, or behind the next stop.
+    // Never bind an expired frame to the new PC or read a running target.
+    const issuedFrame=cmd==="scopes" && Number.isSafeInteger(a.frameId) &&
+      a.frameId>0 && a.frameId<this.debugInfo?.nextFrame;
+    if(cmd==="scopes" && (s.phase==="detached" || (issuedFrame && s.phase!=="paused")))
+      return reply({scopes:[]});
     if(!this.ready || s.phase!=="paused") throw Error(t.access+pxText(" 未暂停"));
     if(s.scene.refreshError && ["stackTrace","variables","evaluate","scopes"].includes(cmd)){
       const snapshot=await this.board.capture({stop_id:s.scene.deviceStop});
@@ -1319,6 +1324,7 @@ class HardwareAdapter {
             break;
           }
         }
+        if(issuedFrame && !info.frameById.has(a.frameId))return reply({scopes:[]});
         return reply(info.scopes(a.frameId));
       }
       case "variables":{

@@ -1,14 +1,14 @@
 {
   "version": "probex-mcp 0.2.1",
-  "sha256": "121416f57ec6d867b5e9d0606c46f4b063bf658a5ac7aa85ec3de4ae7cd32a33",
+  "sha256": "2d2dfeeccc4e1402ea5dbf36b7d77f80b6142dd337da4f72b252f797c47fe725",
   "needed": [],
   "static": true,
-  "sourceSha256": "c99127b258c5b13c0e4ceaf05f8aa11d1ed54101ce7566d41d4bccc96078fc3e",
+  "sourceSha256": "c47ad12169f758d53fbd46c54a5429714d25619f0275495138410348d85dfae0",
   "target": "x86_64-unknown-linux-musl",
   "profile": "release",
   "embedded": {
-    "crates/probex-targets/boards.json": "b374c9e17bc04532f0bd8a9e12da71f04f7a3f9636b7981cdd62190a7c04fcf7",
-    "crates/probex-targets/xpi_manifest.json": "e010b6ba96c1e898684a0a4fa2a9b05fae776447442e9292d4d35a53ecb5438e",
+    "crates/probex-targets/boards.json": "61e6b33473bfe0d670ade3b941d0e56e6e86201d6ab944ac725f8f049e906693",
+    "crates/probex-targets/xpi_manifest.json": "937bc3e96b7b97454ca214c8d274ad319960aaa598992ebedb2aae6c6c8b1234",
     "crates/probex-targets/xpi-secondary.json": "acdc3b9b2032d67eb8ace2fd2ddca3c910ba90093f3b852bd814f5e1a3b8fc7a",
     "flashloader/unified/manifests/hpm5151.json": "113118a057ca32e161f140d3f13b5281816b6b6e29d650d21c58e883df089765",
     "flashloader/unified/hpm_xpi_flash.bin": "2293508c0693867bcba9170ac9d3fd10bee033082cf8e635ef52334fb6d71fdf",

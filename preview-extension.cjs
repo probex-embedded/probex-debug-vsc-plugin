@@ -694,6 +694,17 @@ exports.activate = function activate(context) {
         if(t.driver==="cortex-swd")Object.defineProperty(t,"fpbState",{value:require("./native/trigger-state.cjs").triggerState(context,"arm-points")});
         if(t.request==="launch")Object.defineProperty(t,"flashRecovery",{value:require("./native/flash-recovery.cjs")
           .recovery(t,require("./native/trigger-state.cjs").triggerState(context,"flash-points"))});
+        if(t.request==="launch" && vscode.window.withProgress)Object.defineProperty(t,"withFlashProgress",{
+          // Leave the final sector counts visible without delaying debug startup.
+          value:task=>new Promise((resolve,reject)=>{
+            vscode.window.withProgress({location:vscode.ProgressLocation.Notification,
+              title:pxText("ProbeX 烧写"),cancellable:false},async progress=>{
+              await task(progress);
+              resolve();
+              await new Promise(done=>setTimeout(done,2000));
+            }).then(undefined,reject);
+          })
+        });
         t.catchFaults=config.catchFaults===true && t.request==="launch" && t.driver==="cortex-swd";
         if(t.request==="launch" && config.secondaryCores?.length)
           t.secondaryCores=await require("./native/secondary.cjs").prepare(t,config.secondaryCores);

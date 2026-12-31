@@ -244,7 +244,7 @@ function buildHardwareTarget(config, folder, generation, prepared) {
   const window=initialRamWindow(plan,info.variables,image.monitor.programHeaders);
   const live = {hardware:true, generation, local:false, offline:false, probe, binding, board:plan.board,part:plan.part,
     // The automatic breakpoint backend currently resolves only catalog FLMs.
-    ...(config.request==="launch" && !plan.dfp && config.flashBreakpoints!==false && {flashBreakpoints:true}),
+    ...(config.request==="launch" && !plan.dfp && plan.provider!=="gd32" && config.flashBreakpoints!==false && {flashBreakpoints:true}),
     ...(config.request==="launch" && config.connectUnderReset===true && require("./drivers.cjs").supportsResetConnect(device) &&
       {connectUnderReset:true}),
     ram:window?.address??plan.entry,ramSize:image.empty?0:window?.length??0,

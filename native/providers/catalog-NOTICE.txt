@@ -1,4 +1,4 @@
-Device and board data from ProbeX backend cb96a24ac3473ad1de8db5764ecebd8c4fc2fd63
+Device and board data from ProbeX backend ec1c9c895388be13cb5d0217dd86105c995fb2bf
 
 BSD 3-Clause License
 
