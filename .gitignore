@@ -4,10 +4,12 @@ __pycache__/
 *.pyc
 
 # Unit tests
-/tests/
+/tests/*
+!/tests/*.test.cjs
 
 # HIL / hardware verification scripts and test firmware sources
 /scripts/hil-*.cjs
+!/scripts/hil-fixture.cjs
 /scripts/hil-tool/
 /scripts/lm-fixture/
 /scripts/mixed-hil/
