@@ -328,8 +328,10 @@ class TargetBoard {
       await this.control("resume");
       const r=await this.control("wait_stop",{timeout_ms:3500});
       if(r.stopped && this.target.catchFaults && r.observation?.vectorCatch)return r.observation;
-      if(!r.stopped && ["hpm6e00evk","hpm6e8y"].includes(this.target.plan.backendBoard??this.target.board) && this.target.plan.entryLoad?.type==="flash")
+      if(!r.stopped && this.target.board==="hpm6e00evk" && this.target.plan.entryLoad?.type==="flash")
         throw pxText.error("启动时未命中 {0}。请检查 HPM6E00EVK 的 SW2 第 1、2 位是否均为 OFF（QSPI NOR 启动），并核对启动头和停机函数。",hex(address));
+      if(!r.stopped && this.target.plan?.provider==="hpm" && this.target.plan.entryLoad?.type==="flash")
+        throw pxText.error("启动时未命中 {0}。请检查 {1} 的 NOR 启动模式、启动头和停机函数。",hex(address),this.target.plan.chip);
       if(!r.stopped || Number(r.observation?.pc)!==address)
         throw Error(pxText("启动时未命中 {0}，请检查启动头和停机函数",hex(address)));
       return r.observation;
@@ -789,7 +791,7 @@ class Board extends TargetBoard {
         throw Error(bank.name+pxText(" 板载 Flash 容量或扇区大小与加载计划不符"));
       banks.push({name:bank.name,base:hex(bank.start),sectorSize:bank.sectorSize,capacity:geometry.total_size});
       progress?.compare();
-      const blockSize=["hpm6e00evk","hpm6e8y"].includes(t.plan.backendBoard??t.board)?geometry.block_size:undefined;
+      const blockSize=bank.loader==="xpi-v1"?geometry.block_size:undefined;
       // Compare while the selected loader still maps this bank.
       for(const {start,end} of ranges){
         let batch;

@@ -571,7 +571,9 @@ def build(host, test, platform="linux-x64"):
     subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
                     str(ROOT / "scripts/rv-shared.patch")], cwd=work, check=True)
     subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "--forward", "-i",
-                    str(ROOT / "scripts/hpm6e-flash.patch")], cwd=work, check=True)
+                    str(ROOT / "scripts/hpm-xpi-flash.patch")], cwd=work, check=True)
+    profiles = work / "third_party/probex-backend/crates/probex-targets/vscode-xpi.json"
+    profiles.write_bytes(subprocess.check_output(["node", ROOT / "scripts/hpm-xpi-profiles.cjs"]))
     shutil.copyfile(ROOT / "scripts/xpi-patch-loader.bin",
                     work / "third_party/probex-backend/flashloader/unified/xpi-patch-loader.bin")
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"), CARGO_PROFILE_DEV_DEBUG="0",

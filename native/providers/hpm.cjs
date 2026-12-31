@@ -17,6 +17,7 @@ const targets = CHIP_DATABASE
     const clockMHz=device.defaultClockHz/1e6;
     return {
       provider:"hpm",vendor:device.vendor,name:device.category==="board"?device.id.toUpperCase():undefined,board:device.id, chip:device.category==="board"?device.basePart:device.name, part:catalog[device.socId].part,
+      ...(device.category==="chip" && {backendBoard:"chip-"+device.id}),
       idcode:profile.idcode, family:device.family, core:device.core, arch:device.arch,
       isa:device.core.split(" ")[0], extensions:device.riscvIsa.split("_").slice(1),
       cores:profile.cores.map(([hart])=>({id:"hart"+hart,label:"Hart "+hart,hart,machine:243,

@@ -580,26 +580,35 @@ test("连续差异扇区按 64 KiB 分批，跳过中间相同扇区，最后单
   }
 });
 
-test("HPM6E00 按物理块对齐，只在完全变化的块上合并擦除",async()=>{
-  const bank={start:base,end:base+132*sector,sectorSize:sector,name:"XPI"};
-  const ranges=[{start:base+3*sector,end:bank.end}];
-  const target={board:"hpm6e00evk",plan:{}};
-  const data=Buffer.alloc(bank.end-base,0x55);
-  data.fill(0,87*sector,88*sector);
-  const board=new Board(target,{async call(method,args){
-    assert.equal(method,"flash");
-    if(args.action==="geometry")return {geometry:{sector_size:sector,block_size:16*sector,total_size:data.length}};
-    const start=Number(args.address)-base,bytes=Buffer.from(args.data_base64,"base64");
-    assert.ok(args.verify && args.erase && !args.reset_and_run);
-    assert.deepEqual(bytes,data.subarray(start,start+bytes.length));
-    return {base_addr:args.address,programmed_bytes:bytes.length,verify:true,
-      verify_report:{total_bytes:bytes.length,mismatches:[]},timings:{acceleration:{sba_refills:bytes.length/sector-1}}};
-  }});
-  board.read=async()=>Buffer.alloc(sector);
-  board.resetAndHalt=async()=>{};
-  await board.loadFlash([{address:base,data}],new Map([[bank,ranges]]));
-  assert.deepEqual(target.flash.operations.map(op=>[(Number(op.address)-base)/sector,op.length/sector,op.sba_refills]),
-    [[128,4,3],[96,32,31],[88,8,7],[80,7,6],[16,64,63],[3,13,12]]);
-  assert.deepEqual(target.flash.skipped,[hex(base+87*sector)]);
-  assert.equal(target.flash.changed.length,128);
+test("所有 HPM XPI 目标按物理块对齐，只在完全变化的块上合并擦除",async()=>{
+  const hpm=require("../native/providers/hpm.cjs");
+  const profiles=require("../scripts/hpm-xpi-profiles.cjs")();
+  for(const device of hpm.entries()){
+    const id=device.backendBoard??device.board;
+    assert.ok(Number.isInteger(profiles[id].sba) && profiles[id].ilm>0,id);
+    const xpi=hpm.memory(device,{hart:0}).memoryMap.find(r=>r.name==="xpi0");
+    assert.equal(xpi.loader,"xpi-v1",id);
+    const bank={...xpi,end:base+132*sector};
+    const ranges=[{start:base+3*sector,end:bank.end}];
+    const target={board:device.board,plan:{backendBoard:device.backendBoard}};
+    const data=Buffer.alloc(bank.end-base,0x55);
+    data.fill(0,87*sector,88*sector);
+    const board=new Board(target,{async call(method,args){
+      assert.equal(method,"flash");
+      assert.equal(args.board,id);
+      if(args.action==="geometry")return {geometry:{sector_size:sector,block_size:16*sector,total_size:data.length}};
+      const start=Number(args.address)-base,bytes=Buffer.from(args.data_base64,"base64");
+      assert.ok(args.verify && args.erase && !args.reset_and_run);
+      assert.deepEqual(bytes,data.subarray(start,start+bytes.length));
+      return {base_addr:args.address,programmed_bytes:bytes.length,verify:true,
+        verify_report:{total_bytes:bytes.length,mismatches:[]},timings:{acceleration:{sba_refills:bytes.length/sector-1}}};
+    }});
+    board.read=async()=>Buffer.alloc(sector);
+    board.resetAndHalt=async()=>{};
+    await board.loadFlash([{address:base,data}],new Map([[bank,ranges]]));
+    assert.deepEqual(target.flash.operations.map(op=>[(Number(op.address)-base)/sector,op.length/sector,op.sba_refills]),
+      [[128,4,3],[96,32,31],[88,8,7],[80,7,6],[16,64,63],[3,13,12]]);
+    assert.deepEqual(target.flash.skipped,[hex(base+87*sector)]);
+    assert.equal(target.flash.changed.length,128);
+  }
 });

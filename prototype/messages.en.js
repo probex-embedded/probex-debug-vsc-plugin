@@ -589,6 +589,7 @@
     "Flash 写入校验失败 {0}": "Flash verification failed {0}",
     " 板载 Flash 容量或扇区大小与加载计划不符": " onboard Flash capacity or sector size differs from the load plan.",
     "启动时未命中 {0}。请检查 HPM6E00EVK 的 SW2 第 1、2 位是否均为 OFF（QSPI NOR 启动），并核对启动头和停机函数。": "Startup did not reach {0}. Check that HPM6E00EVK SW2 switches 1 and 2 are both OFF (QSPI NOR boot), then verify the boot header and stop function.",
+    "启动时未命中 {0}。请检查 {1} 的 NOR 启动模式、启动头和停机函数。": "Startup did not reach {0}. Check the NOR boot mode, boot header and stop function for {1}.",
     "启动时未命中 {0}，请检查启动头和停机函数": "Startup did not reach {0}. Check the boot header and stop function.",
     "RISC-V 调试需要有效的 Hart 和 JTAG 或 cJTAG 连接": "RISC-V debugging requires a valid hart and a JTAG or cJTAG connection.",
     "所选 Hart 不支持下载。{0}": "The selected hart does not support programming. {0}",

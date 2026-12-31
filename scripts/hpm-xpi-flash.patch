@@ -1,41 +1,60 @@
---- a/third_party/probex-backend/crates/probex-proto/src/responses.rs
-+++ b/third_party/probex-backend/crates/probex-proto/src/responses.rs
-@@ -174,6 +174,17 @@
-     pub execute_ms: f64,
-     pub cleanup_ms: f64,
-     pub total_ms: f64,
-+    #[serde(default)]
-+    pub acceleration: FlashAcceleration,
-+}
-+
-+/// Completed loader operations only. Single-slot programs do not count.
-+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
-+pub struct FlashAcceleration {
-+    pub ping_pong_batches: u32,
-+    pub ping_pong_sectors: u32,
-+    pub sba_refills: u32,
-+    pub aligned_erase_bytes: u64,
+--- a/crates/probex-mcp/src/tools/flash_monitor.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor.rs
+@@ -843,7 +843,9 @@
+     };
+     static BOARDS: std::sync::OnceLock<probex_targets::Boards> = std::sync::OnceLock::new();
+     let boards = BOARDS.get_or_init(probex_targets::Boards::bundled);
+-    let resolve = |name: &str| match boards.resolve_device(name) {
++    let resolve = |name: &str| if probex_targets::xpi::is_chip(name) {
++        Ok(name.to_owned())
++    } else { match boards.resolve_device(name) {
+         Ok(profile) => Ok(profile.to_owned()),
+         Err(probex_targets::BoardError::UnknownBoard { .. })
+             if probex_proto::WchTarget::from_board(name).is_some() =>
+@@ -851,7 +853,7 @@
+             Ok(name.to_ascii_lowercase())
+         }
+         Err(err) => Err(err),
+-    };
++    }};
+     let profile = resolve(name).map_err(|err| ToolError::invalid_params(err.to_string()))?;
+     if let Some(previous) = session.filter(|s| !s.eq_ignore_ascii_case(name)) {
+         let same = match resolve(previous) {
+@@ -876,6 +878,9 @@
  }
 
- /// Log record
---- a/third_party/probex-backend/crates/probex-core/src/session/mod.rs
-+++ b/third_party/probex-backend/crates/probex-core/src/session/mod.rs
-@@ -307,6 +307,7 @@
-     dm: Option<DmInfo>,
+ fn resolve_board_or_raw(raw: &str) -> Result<String, ToolError> {
++    if probex_targets::xpi::is_chip(raw) {
++        return Ok(raw.to_owned());
++    }
+     match probex_targets::Boards::bundled().resolve_device(raw) {
+         Ok(canonical) => Ok(canonical.to_owned()),
+         Err(probex_targets::BoardError::AmbiguousPart { part, boards }) => {
+--- a/crates/probex-runtime/src/engine/flash_timing.rs
++++ b/crates/probex-runtime/src/engine/flash_timing.rs
+@@ -27,6 +27,7 @@
+     pub(super) fn timings(&self) -> Option<FlashTimings> {
+         let (execute, cleanup, done) = (self.execute?, self.cleanup?, self.done?);
+         Some(FlashTimings {
++            acceleration: Default::default(),
+             setup_ms: execute.as_secs_f64() * 1000.0,
+             execute_ms: cleanup.checked_sub(execute)?.as_secs_f64() * 1000.0,
+             cleanup_ms: done.checked_sub(cleanup)?.as_secs_f64() * 1000.0,
+--- a/crates/probex-runtime/src/engine/handlers.rs
++++ b/crates/probex-runtime/src/engine/handlers.rs
+@@ -1591,7 +1591,11 @@
+         // 5. No conversion needed: `VerifyReport` and `VerifyMismatch` are
+         //    defined once, in `probex-core-client`, and `probex-core`
+         //    re-exports them.
+-        Ok((result, clock.timings()))
++        let mut timings = clock.timings();
++        if let Some(stats) = &mut timings {
++            stats.acceleration = self.core_session.flash_acceleration();
++        }
++        Ok((result, timings))
+     }
 
-     /// The target-side flashloader, once a caller has supplied one.
-+    flash_acceleration: probex_proto::FlashAcceleration,
-     flash_loader: Option<flashloader::Loader>,
-     flash_runtime: flash_runtime::RuntimeState,
-     flash_store: Option<flash_recovery::Store>,
-@@ -401,6 +402,7 @@
-             watchpoint_capabilities: HashMap::new(),
-             watchpoint_probe_restore: None,
-             dm: None,
-+            flash_acceleration: Default::default(),
-             flash_loader: None,
-             flash_runtime: Default::default(),
-             flash_store: None,
+     /// Write to an RTT down channel.
 --- a/third_party/probex-backend/crates/probex-core/src/session/flash.rs
 +++ b/third_party/probex-backend/crates/probex-core/src/session/flash.rs
 @@ -209,7 +209,7 @@
@@ -203,6 +222,40 @@
                  }
                  cursor += this;
                  erased = (erased + this.div_ceil(sector)).min(sectors);
+--- a/third_party/probex-backend/crates/probex-core/src/session/flash_breakpoints.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/flash_breakpoints.rs
+@@ -33,6 +33,7 @@
+ // re-enabling must inspect the physical trap, never the logical code image.
+ fn original_instruction(session:&mut Session, runtime:&mut dyn PatchBackend, address:u32)
+     -> Result<Vec<u8>,ProberError> {
++    if runtime.elf_plan(){return instruction(session,runtime,address);}
+     if let Some(pair)=crate::launch_bytes(address,2){
+         let half=u16::from_le_bytes([pair[0],pair[1]]);
+         let width=software_instruction_width(u32::from(half))?;
+@@ -47,12 +48,12 @@
+     address: u32,
+ ) -> Result<Vec<u8>, ProberError> {
+     let aligned = address & !3;
+-    let first = runtime.read(session, aligned, 4)?;
++    let first = runtime.read_edit(session, aligned, 4)?;
+     let offset = (address - aligned) as usize;
+     let half = u16::from_le_bytes(first[offset..offset + 2].try_into().unwrap());
+     let width = software_instruction_width(u32::from(half))?;
+     let bytes = if offset + width > 4 {
+-        runtime.read(session, aligned, 8)?
++        runtime.read_edit(session, aligned, 8)?
+     } else {
+         first
+     };
+@@ -796,7 +797,7 @@
+                     runtime.capacity(),
+                     runtime.sector_size(),
+                     &patches,
+-                    |address, length| runtime.read(session, address, length),
++                    |address, length| runtime.read_edit(session, address, length),
+                 )
+                 .map_err(|e| error(format!("sector planning failed: {e:?}")))?;
+                 for write in &writes {
 --- a/third_party/probex-backend/crates/probex-core/src/session/flash_delta.rs
 +++ b/third_party/probex-backend/crates/probex-core/src/session/flash_delta.rs
 @@ -326,6 +326,7 @@
@@ -233,31 +286,6 @@
          }
          Ok(())
      }
---- a/crates/probex-runtime/src/engine/flash_timing.rs
-+++ b/crates/probex-runtime/src/engine/flash_timing.rs
-@@ -27,6 +27,7 @@
-     pub(super) fn timings(&self) -> Option<FlashTimings> {
-         let (execute, cleanup, done) = (self.execute?, self.cleanup?, self.done?);
-         Some(FlashTimings {
-+            acceleration: Default::default(),
-             setup_ms: execute.as_secs_f64() * 1000.0,
-             execute_ms: cleanup.checked_sub(execute)?.as_secs_f64() * 1000.0,
-             cleanup_ms: done.checked_sub(cleanup)?.as_secs_f64() * 1000.0,
---- a/crates/probex-runtime/src/engine/handlers.rs
-+++ b/crates/probex-runtime/src/engine/handlers.rs
-@@ -1591,7 +1591,11 @@
-         // 5. No conversion needed: `VerifyReport` and `VerifyMismatch` are
-         //    defined once, in `probex-core-client`, and `probex-core`
-         //    re-exports them.
--        Ok((result, clock.timings()))
-+        let mut timings = clock.timings();
-+        if let Some(stats) = &mut timings {
-+            stats.acceleration = self.core_session.flash_acceleration();
-+        }
-+        Ok((result, timings))
-     }
-
-     /// Write to an RTT down channel.
 --- a/third_party/probex-backend/crates/probex-core/src/session/flash_runtime.rs
 +++ b/third_party/probex-backend/crates/probex-core/src/session/flash_runtime.rs
 @@ -139,6 +139,17 @@
@@ -575,150 +603,6 @@
              self.in_flight = true;
              let status = self.loader.call_owned(
                  session,
---- a/third_party/probex-backend/crates/probex-core/src/session/flashloader/mod.rs
-+++ b/third_party/probex-backend/crates/probex-core/src/session/flashloader/mod.rs
-@@ -175,6 +175,17 @@
-         }
-     }
-
-+    pub(super) fn compact_xpi_patch(&mut self) -> bool {
-+        let image = include_bytes!("../../../../../flashloader/unified/xpi-patch-loader.bin");
-+        let mut manifest = self.manifest.clone();
-+        if !manifest.compact_xpi_patch() || manifest.check_image(image).is_err() {
-+            return false;
-+        }
-+        self.manifest = manifest;
-+        self.image = image.to_vec();
-+        true
-+    }
-+
-     pub fn manifest(&self) -> &Manifest {
-         &self.manifest
-     }
-@@ -214,6 +225,7 @@
-                 args.extend_from_slice(extra);
-             }
-             Entry::Program
-+            | Entry::PatchSector
-             | Entry::ProgramPingPong
-             | Entry::Read
-             | Entry::VerifyChecksum
---- a/third_party/probex-backend/crates/probex-core/src/session/flashloader/call_tests.rs
-+++ b/third_party/probex-backend/crates/probex-core/src/session/flashloader/call_tests.rs
-@@ -200,7 +200,10 @@
-             }
-             0x27 | 0x28 => {
-                 let address = u64::from_le_bytes(p[4..12].try_into().unwrap()) as usize;
--                let at = address.checked_sub(0x0100_0000).unwrap_or(address);
-+                let at = address
-+                    .checked_sub(0x0118_0000)
-+                    .or_else(|| address.checked_sub(0x0100_0000))
-+                    .unwrap_or(address);
-                 let len = usize::from(u16::from_le_bytes([p[2], p[3]])) * usize::from(p[1]);
-                 if p[0] == 0x27 {
-                     let mut reply = vec![p[0], 0];
-@@ -569,3 +572,32 @@
-     assert!(wait(&mut session, &model, 10).is_err());
-     assert_eq!(model.lock().unwrap().frames, [vec![0x0c, 4, 8, 0, 0, 0]]);
- }
-+
-+#[test]
-+fn flash_patch_compaction_is_local_and_preserves_stack_and_guard() {
-+    let mut original = loader();
-+    assert!(!original.compact_xpi_patch());
-+    original.manifest.loader_sba_bases = vec![0x0118_0000];
-+    let mut patch = original.clone();
-+    assert!(patch.compact_xpi_patch());
-+    assert!(!patch.compact_xpi_patch());
-+    assert_eq!(original.borrowed_range().len, 0x50a0);
-+    assert_eq!(patch.borrowed_range().len, 0x2670);
-+    let m = patch.manifest();
-+    assert!(m.workspace_size >= 4096);
-+    assert_eq!(m.workspace_address + m.workspace_size, m.stack_address);
-+    for entry in [
-+        Entry::Init,
-+        Entry::GetInfo,
-+        Entry::Read,
-+        Entry::Erase,
-+        Entry::Program,
-+        Entry::Deinit,
-+    ] {
-+        let sp = m.stack_pointer(entry).unwrap();
-+        assert_eq!(sp - m.stack_address, 0xfb0);
-+        assert_eq!(m.borrowed_range().len - sp, 16);
-+    }
-+    original.manifest.image_sha256.clear();
-+    assert!(!original.compact_xpi_patch());
-+}
---- a/third_party/probex-backend/crates/probex-flash-meta/src/manifest.rs
-+++ b/third_party/probex-backend/crates/probex-flash-meta/src/manifest.rs
-@@ -29,6 +29,7 @@
-     Erase,
-     Program,
-     ProgramPingPong,
-+    PatchSector,
-     Read,
-     GetInfo,
-     EraseChip,
-@@ -48,6 +49,7 @@
-             Entry::Init => "init",
-             Entry::Erase => "erase",
-             Entry::Program => "program",
-+            Entry::PatchSector => "patch_sector",
-             Entry::ProgramPingPong => "program_ping_pong",
-             Entry::Read => "read",
-             Entry::GetInfo => "get_info",
-@@ -398,6 +400,50 @@
-         Ok(self.load_address + parse_u32(&spec.entry_offset, entry.key())?)
-     }
-
-+    /// Private copy for single-sector edits. Keep the complete original
-+    /// stack allocation, guard and board parameters. No streaming entries.
-+    pub fn compact_xpi_patch(&mut self) -> bool {
-+        if self.image_sha256 != "2293508c0693867bcba9170ac9d3fd10bee033082cf8e635ef52334fb6d71fdf"
-+            || self.code_flash.is_some()
-+            || self.loader_sba_bases != [0x0118_0000]
-+            || self.load_address != 0
-+            || self.workspace_address != 0x1050
-+            || self.workspace_size != 0x3090
-+            || self.stack_address != 0x40e0
-+            || self.borrowed.len != 0x50a0
-+            || self
-+                .entries
-+                .values()
-+                .any(|spec| spec.stack_pointer != "0x00005090")
-+        {
-+            return false;
-+        }
-+        let Some(mut patch) = self.entries.get("erase").cloned() else {
-+            return false;
-+        };
-+        patch.entry_offset = "0x30".into();
-+        patch.completion_offset = "0x34".into();
-+        patch.timeout_seconds = patch.timeout_seconds.saturating_add(2);
-+        self.entries.retain(|k, _| {
-+            matches!(
-+                k.as_str(),
-+                "init" | "erase" | "program" | "read" | "get_info" | "deinit" | "verify_checksum"
-+            )
-+        });
-+        self.entries.insert("patch_sector".into(), patch);
-+        self.image_file = "xpi-patch-loader.bin".into();
-+        self.image_sha256 =
-+            "a363be5d53f68f3f86cf7be47e9ba57bdb2d3df46257dddf7231ec2ea14cf5e1".into();
-+        self.workspace_address = 0x6a0;
-+        self.workspace_size = 0x1010;
-+        self.stack_address = 0x16b0;
-+        self.borrowed.len = 0x2670;
-+        for spec in self.entries.values_mut() {
-+            spec.stack_pointer = "0x2660".into();
-+        }
-+        true
-+    }
-+
-     pub fn stack_pointer(&self, entry: Entry) -> Result<u32, ManifestError> {
-         parse_u32(&self.spec(entry)?.stack_pointer, "stack_pointer")
-     }
 --- a/third_party/probex-backend/crates/probex-core/src/session/flash_runtime_tests.rs
 +++ b/third_party/probex-backend/crates/probex-core/src/session/flash_runtime_tests.rs
 @@ -905,6 +905,7 @@
@@ -850,18 +734,67 @@
 +    overlay_active_traps(0x1000, &mut part, &points);
 +    assert_eq!(part, [0x10, 0, 2, 0x90, 0xff, 0xff, 0x73, 0]);
 +}
+--- a/third_party/probex-backend/crates/probex-core/src/session/flashloader/call_tests.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/flashloader/call_tests.rs
+@@ -200,7 +200,10 @@
+             }
+             0x27 | 0x28 => {
+                 let address = u64::from_le_bytes(p[4..12].try_into().unwrap()) as usize;
+-                let at = address.checked_sub(0x0100_0000).unwrap_or(address);
++                let at = [0x011c_0000, 0x0118_0000, 0x0104_0000, 0x0100_0000]
++                    .into_iter()
++                    .find_map(|base| address.checked_sub(base))
++                    .unwrap_or(address);
+                 let len = usize::from(u16::from_le_bytes([p[2], p[3]])) * usize::from(p[1]);
+                 if p[0] == 0x27 {
+                     let mut reply = vec![p[0], 0];
+@@ -569,3 +572,32 @@
+     assert!(wait(&mut session, &model, 10).is_err());
+     assert_eq!(model.lock().unwrap().frames, [vec![0x0c, 4, 8, 0, 0, 0]]);
+ }
++
++#[test]
++fn flash_patch_compaction_is_local_and_preserves_stack_and_guard() {
++    let mut original = loader();
++    assert!(!original.compact_xpi_patch());
++    original.manifest.loader_sba_bases = vec![0x0118_0000];
++    let mut patch = original.clone();
++    assert!(patch.compact_xpi_patch());
++    assert!(!patch.compact_xpi_patch());
++    assert_eq!(original.borrowed_range().len, 0x50a0);
++    assert_eq!(patch.borrowed_range().len, 0x2670);
++    let m = patch.manifest();
++    assert!(m.workspace_size >= 4096);
++    assert_eq!(m.workspace_address + m.workspace_size, m.stack_address);
++    for entry in [
++        Entry::Init,
++        Entry::GetInfo,
++        Entry::Read,
++        Entry::Erase,
++        Entry::Program,
++        Entry::Deinit,
++    ] {
++        let sp = m.stack_pointer(entry).unwrap();
++        assert_eq!(sp - m.stack_address, 0xfb0);
++        assert_eq!(m.borrowed_range().len - sp, 16);
++    }
++    original.manifest.image_sha256.clear();
++    assert!(!original.compact_xpi_patch());
++}
 --- a/third_party/probex-backend/crates/probex-core/src/session/flashloader/call_tests/flash_delta_tests.rs
 +++ b/third_party/probex-backend/crates/probex-core/src/session/flashloader/call_tests/flash_delta_tests.rs
-@@ -840,3 +840,44 @@
+@@ -840,3 +840,46 @@
          );
      }
  }
 +
 +#[test]
 +fn flash_patch_loan_always_restores_fresh_bytes_and_rejects_bad_alias() {
-+    for bad in [false, true] {
++    for (base, bad) in [0, 0x0100_0000, 0x0104_0000, 0x0118_0000, 0x011c_0000]
++        .into_iter().flat_map(|base| [(base, false), (base, true)])
++    {
 +        let mut l = loader();
-+        l.manifest.loader_sba_bases = vec![0x0118_0000];
++        l.manifest.loader_sba_bases = vec![base];
 +        let (mut s, model) = session_with_loader(l.clone(), false);
 +        assert!(l.compact_xpi_patch());
 +        for round in 0..2 {
@@ -875,7 +808,7 @@
 +                m.ram.clone()
 +            };
 +            let result = s.loader_loan(true, |_, _, _, alias| {
-+                assert_eq!(alias, Some(0x0118_0000));
++                assert_eq!(alias, Some(u64::from(base)));
 +                let m = model.lock().unwrap();
 +                assert_eq!(&m.ram[..l.image().len()], l.image());
 +                let bytes: usize = m
@@ -897,37 +830,294 @@
 +        }
 +    }
 +}
---- a/third_party/probex-backend/crates/probex-core/src/session/flash_breakpoints.rs
-+++ b/third_party/probex-backend/crates/probex-core/src/session/flash_breakpoints.rs
-@@ -33,6 +33,7 @@
- // re-enabling must inspect the physical trap, never the logical code image.
- fn original_instruction(session:&mut Session, runtime:&mut dyn PatchBackend, address:u32)
-     -> Result<Vec<u8>,ProberError> {
-+    if runtime.elf_plan(){return instruction(session,runtime,address);}
-     if let Some(pair)=crate::launch_bytes(address,2){
-         let half=u16::from_le_bytes([pair[0],pair[1]]);
-         let width=software_instruction_width(u32::from(half))?;
-@@ -47,12 +48,12 @@
-     address: u32,
- ) -> Result<Vec<u8>, ProberError> {
-     let aligned = address & !3;
--    let first = runtime.read(session, aligned, 4)?;
-+    let first = runtime.read_edit(session, aligned, 4)?;
-     let offset = (address - aligned) as usize;
-     let half = u16::from_le_bytes(first[offset..offset + 2].try_into().unwrap());
-     let width = software_instruction_width(u32::from(half))?;
-     let bytes = if offset + width > 4 {
--        runtime.read(session, aligned, 8)?
-+        runtime.read_edit(session, aligned, 8)?
-     } else {
-         first
+--- a/third_party/probex-backend/crates/probex-core/src/session/flashloader/mod.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/flashloader/mod.rs
+@@ -175,6 +175,17 @@
+         }
+     }
+
++    pub(super) fn compact_xpi_patch(&mut self) -> bool {
++        let image = include_bytes!("../../../../../flashloader/unified/xpi-patch-loader.bin");
++        let mut manifest = self.manifest.clone();
++        if !manifest.compact_xpi_patch() || manifest.check_image(image).is_err() {
++            return false;
++        }
++        self.manifest = manifest;
++        self.image = image.to_vec();
++        true
++    }
++
+     pub fn manifest(&self) -> &Manifest {
+         &self.manifest
+     }
+@@ -214,6 +225,7 @@
+                 args.extend_from_slice(extra);
+             }
+             Entry::Program
++            | Entry::PatchSector
+             | Entry::ProgramPingPong
+             | Entry::Read
+             | Entry::VerifyChecksum
+--- a/third_party/probex-backend/crates/probex-core/src/session/mod.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/mod.rs
+@@ -307,6 +307,7 @@
+     dm: Option<DmInfo>,
+
+     /// The target-side flashloader, once a caller has supplied one.
++    flash_acceleration: probex_proto::FlashAcceleration,
+     flash_loader: Option<flashloader::Loader>,
+     flash_runtime: flash_runtime::RuntimeState,
+     flash_store: Option<flash_recovery::Store>,
+@@ -401,6 +402,7 @@
+             watchpoint_capabilities: HashMap::new(),
+             watchpoint_probe_restore: None,
+             dm: None,
++            flash_acceleration: Default::default(),
+             flash_loader: None,
+             flash_runtime: Default::default(),
+             flash_store: None,
+--- a/third_party/probex-backend/crates/probex-flash-meta/src/manifest.rs
++++ b/third_party/probex-backend/crates/probex-flash-meta/src/manifest.rs
+@@ -29,6 +29,7 @@
+     Erase,
+     Program,
+     ProgramPingPong,
++    PatchSector,
+     Read,
+     GetInfo,
+     EraseChip,
+@@ -48,6 +49,7 @@
+             Entry::Init => "init",
+             Entry::Erase => "erase",
+             Entry::Program => "program",
++            Entry::PatchSector => "patch_sector",
+             Entry::ProgramPingPong => "program_ping_pong",
+             Entry::Read => "read",
+             Entry::GetInfo => "get_info",
+@@ -398,6 +400,50 @@
+         Ok(self.load_address + parse_u32(&spec.entry_offset, entry.key())?)
+     }
+
++    /// Private copy for single-sector edits. Keep the complete original
++    /// stack allocation, guard and board parameters. No streaming entries.
++    pub fn compact_xpi_patch(&mut self) -> bool {
++        if self.image_sha256 != "2293508c0693867bcba9170ac9d3fd10bee033082cf8e635ef52334fb6d71fdf"
++            || self.code_flash.is_some()
++            || self.loader_sba_bases.is_empty()
++            || self.load_address != 0
++            || self.workspace_address != 0x1050
++            || self.workspace_size != 0x3090
++            || self.stack_address != 0x40e0
++            || self.borrowed.len != 0x50a0
++            || self
++                .entries
++                .values()
++                .any(|spec| spec.stack_pointer != "0x00005090")
++        {
++            return false;
++        }
++        let Some(mut patch) = self.entries.get("erase").cloned() else {
++            return false;
++        };
++        patch.entry_offset = "0x30".into();
++        patch.completion_offset = "0x34".into();
++        patch.timeout_seconds = patch.timeout_seconds.saturating_add(2);
++        self.entries.retain(|k, _| {
++            matches!(
++                k.as_str(),
++                "init" | "erase" | "program" | "read" | "get_info" | "deinit" | "verify_checksum"
++            )
++        });
++        self.entries.insert("patch_sector".into(), patch);
++        self.image_file = "xpi-patch-loader.bin".into();
++        self.image_sha256 =
++            "a363be5d53f68f3f86cf7be47e9ba57bdb2d3df46257dddf7231ec2ea14cf5e1".into();
++        self.workspace_address = 0x6a0;
++        self.workspace_size = 0x1010;
++        self.stack_address = 0x16b0;
++        self.borrowed.len = 0x2670;
++        for spec in self.entries.values_mut() {
++            spec.stack_pointer = "0x2660".into();
++        }
++        true
++    }
++
+     pub fn stack_pointer(&self, entry: Entry) -> Result<u32, ManifestError> {
+         parse_u32(&self.spec(entry)?.stack_pointer, "stack_pointer")
+     }
+--- a/third_party/probex-backend/crates/probex-proto/src/responses.rs
++++ b/third_party/probex-backend/crates/probex-proto/src/responses.rs
+@@ -174,6 +174,17 @@
+     pub execute_ms: f64,
+     pub cleanup_ms: f64,
+     pub total_ms: f64,
++    #[serde(default)]
++    pub acceleration: FlashAcceleration,
++}
++
++/// Completed loader operations only. Single-slot programs do not count.
++#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
++pub struct FlashAcceleration {
++    pub ping_pong_batches: u32,
++    pub ping_pong_sectors: u32,
++    pub sba_refills: u32,
++    pub aligned_erase_bytes: u64,
+ }
+
+ /// Log record
+--- a/third_party/probex-backend/crates/probex-targets/src/xpi.rs
++++ b/third_party/probex-backend/crates/probex-targets/src/xpi.rs
+@@ -64,31 +64,37 @@
+         ] {
+             manifest["xpi_nor"][key] = format!("0x{word:08x}").into();
+         }
+-        if let Ok(regions) = crate::Boards::bundled().regions(target) {
+-            if let Some(ilm) = regions.iter().find(|region| {
+-                region.start == 0
+-                    && region.length >= loader_ram_bytes()
+-                    && region.cpu_cache.as_deref() == Some("fixed_noncacheable")
+-            }) {
+-                if target == "hpm5100evk" {
+-                    // SBA reaches core 0's ILM directly, even while the hart runs.
+-                    manifest["loader_sba_bases"] = serde_json::json!([ilm.start]);
+-                    manifest["program_aligned_images_direct"] = true.into();
+-                } else if matches!(target, "hpm6e00evk" | "hpm6e8y") {
+-                    // HPM6E00 CORE0_ILM_SYSTEM_BASE (SDK hpm_misc.h).
+-                    // Hart 1 has a different local map. Leave it on serial access.
+-                    manifest["loader_sba_bases"] = serde_json::json!([0x0118_0000]);
+-                    manifest["program_aligned_images_direct"] = true.into();
+-                } else if !ilm.sba_start.is_empty() {
+-                    manifest["loader_sba_bases"] = serde_json::json!(ilm.sba_start);
++        if let Some(profile) = profiles().get(target) {
++            // Only fixed non-cacheable ILM large enough for the full unified
++            // loader qualifies. The session also proves the alias on target.
++            let required = loader_ram_bytes();
++            let mut bases = Vec::new();
++            if profile.ilm >= required {
++                if profile.banks.is_empty() {
++                    let regions = crate::Boards::bundled().regions(target).map_err(|e| e.to_string())?;
++                    if let Some(ilm) = regions.iter().find(|r| {
++                        r.kind == crate::RegionKind::Ram && r.start == 0 && r.length >= required
++                            && r.cpu_cache.as_deref() == Some("fixed_noncacheable")
++                    }) {
++                        bases = ilm.sba_start.clone();
++                        if bases.is_empty() {
++                            bases.extend(profile.sba);
++                        }
++                    }
++                } else {
++                    bases.extend(profile.sba);
+                 }
+             }
++            if !bases.is_empty() {
++                manifest["loader_sba_bases"] = serde_json::json!(bases);
++                manifest["program_aligned_images_direct"] = true.into();
++            }
+         }
+         Ok(manifest.to_string())
+     }
+ }
+
+-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ pub struct FlashBank {
+     pub name: String,
+     pub length: u32,
+@@ -191,6 +197,25 @@
+ }
+
+ #[derive(Deserialize)]
++struct Profile {
++    ilm: u32,
++    sba: Option<u32>,
++    banks: Vec<FlashBank>,
++}
++
++fn profiles() -> &'static BTreeMap<String, Profile> {
++    static PROFILES: OnceLock<BTreeMap<String, Profile>> = OnceLock::new();
++    PROFILES.get_or_init(|| {
++        serde_json::from_str(include_str!("../vscode-xpi.json")).expect("VS Code HPM profiles")
++    })
++}
++
++/// Namespaced part IDs never select an EVK by a shared part or JTAG ID.
++pub fn is_chip(id: &str) -> bool {
++    profiles().get(id).is_some_and(|p| !p.banks.is_empty())
++}
++
++#[derive(Deserialize)]
+ struct CatalogEntry {
+     #[serde(default)]
+     flash_banks: Vec<Vec<String>>,
+@@ -209,6 +234,13 @@
+ /// Cross-check the stored arguments so a stale generated configuration cannot
+ /// silently send a different controller or option word to the loader.
+ pub fn banks(board: &str) -> Result<Vec<FlashBank>, String> {
++    if is_chip(board) {
++        let profile = &profiles()[board];
++        if profile.ilm < loader_ram_bytes() {
++            return Err(format!("{board}: insufficient ILM for the XPI loader"));
++        }
++        return Ok(profile.banks.clone());
++    }
+     let entry = catalog()
+         .get(board)
+         .ok_or_else(|| format!("No XPI configuration for {board}"))?;
+@@ -300,6 +332,7 @@
+ /// Hybrid windows share a controller but still need multi-window routing.
+ pub fn has_multiple_windows(board: &str) -> bool {
+     has_secondary(board)
++        || profiles().get(board).is_some_and(|p| p.banks.len() > 1)
+         || catalog()
+             .get(board)
+             .is_some_and(|entry| entry.flash_banks.len() > 1)
+@@ -486,7 +519,7 @@
+         Err(crate::BoardError::UnknownBoard { .. }) => device,
+         Err(e) => return Err(e.to_string()),
      };
-@@ -796,7 +797,7 @@
-                     runtime.capacity(),
-                     runtime.sector_size(),
-                     &patches,
--                    |address, length| runtime.read(session, address, length),
-+                    |address, length| runtime.read_edit(session, address, length),
-                 )
-                 .map_err(|e| error(format!("sector planning failed: {e:?}")))?;
-                 for write in &writes {
+-    if addresses.is_empty() || !catalog().contains_key(board) {
++    if addresses.is_empty() || (!catalog().contains_key(board) && !is_chip(board)) {
+         return Ok(None);
+     }
+     let banks = banks(board)?;
+@@ -500,6 +533,10 @@
+ }
+
+ pub fn default_bank(board: &str) -> Result<FlashBank, String> {
++    if is_chip(board) {
++        return banks(board)?.into_iter().find(|b| b.name == "xpi0")
++            .ok_or_else(|| format!("{board}: missing XPI0"));
++    }
+     let identity = crate::Boards::bundled()
+         .identity(board)
+         .map_err(|e| e.to_string())?;
+@@ -696,7 +733,28 @@
+             manifest["loader_sba_bases"],
+             serde_json::json!([0x0100_0000, 0x0118_0000])
+         );
+-        assert!(manifest.get("program_aligned_images_direct").is_none());
++        assert_eq!(manifest["program_aligned_images_direct"], true);
++    }
++
++    #[test]
++    fn all_vscode_hpm_windows_share_the_unified_loader_policy() {
++        assert!(profiles().len() >= 80);
++        for (id, profile) in profiles() {
++            let primary = default_bank(id).unwrap();
++            assert_eq!(profile.banks.is_empty(), !id.starts_with("chip-"));
++            assert_eq!(primary.config.flash_base, 0x8000_0000, "{id}");
++            for bank in banks(id).unwrap() {
++                let json = bank.board_manifest(id).unwrap();
++                let mut loader = probex_flash_meta::Manifest::from_json(&json).unwrap();
++                assert_eq!(loader.loader_sba_bases.first().copied(), profile.sba, "{id}");
++                assert!(loader.program_aligned_images_direct, "{id}");
++                assert_eq!(loader.window_size, Some(bank.length));
++                assert!(loader.compact_xpi_patch(), "{id}");
++                let addr = bank.config.flash_base;
++                assert_eq!(breakpoint_manifest(id, &[addr]).unwrap(), Some(json));
++                assert!(bank_for_range(id, addr.into(), bank.length as usize + 1).is_err());
++            }
++        }
+     }
+
+     #[test]
