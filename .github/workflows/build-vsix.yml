@@ -1,0 +1,139 @@
+name: Build and verify VSIX
+on:
+  workflow_call:
+    inputs:
+      host_tools_ref:
+        type: string
+        default: f58637918796980629fd7144362509706ef24bd5
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: linux-x64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl}
+          - {platform: win32-x64, runner: ubuntu-24.04, target: x86_64-pc-windows-gnu}
+          - {platform: darwin-arm64, runner: macos-15, target: aarch64-apple-darwin}
+          - {platform: darwin-x64, runner: macos-15-intel, target: x86_64-apple-darwin}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      RUSTUP_TOOLCHAIN: '1.87.0'
+      WINELOADER: /usr/lib/wine/wine64
+      WINEDEBUG: '-all'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: plugin
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: probex-embedded/probex-host-tools
+          ref: ${{ inputs.host_tools_ref }}
+          submodules: recursive
+          path: probex-host-tools
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          if [[ "$PLATFORM" == win32-x64 ]]; then
+            sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix wine64
+          else
+            sudo apt-get install -y musl-tools
+          fi
+      - name: Install Rust and target libraries
+        run: rustup toolchain install 1.87.0 --profile minimal --no-self-update --target "${{ matrix.target }}"
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ matrix.platform }}-${{ hashFiles('probex-host-tools/Cargo.lock') }}
+      - name: Fetch locked dependencies
+        working-directory: probex-host-tools
+        run: cargo fetch --locked
+      - name: Compile runtime and SWO receiver
+        working-directory: plugin
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          python -B scripts/build-passive-runtime.py --platform "$PLATFORM" ../probex-host-tools | tee "$log"
+          work="$(awk '/^For packaging:/ {print $NF}' "$log" | tail -n 1)"
+          test -d "$work"
+          python -B scripts/bundle-runtime.py --platform "$PLATFORM" "$work"
+          python -B scripts/build-swo.py "$PLATFORM"
+      - name: Package VSIX and check offline runtime handshake
+        working-directory: plugin
+        run: |
+          python -B scripts/package-preview.py --platform "$PLATFORM"
+          python -B scripts/check-vsix.py --platform "$PLATFORM" --backend ../probex-host-tools/third_party/probex-backend
+          python -B scripts/release-files.py "$PLATFORM" ../dist
+      - uses: actions/upload-artifact@v6
+        with:
+          name: probex-${{ matrix.platform }}
+          path: dist/*.vsix
+          if-no-files-found: error
+          compression-level: 0
+
+  install:
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: linux-x64, runner: ubuntu-24.04, download: linux-x64}
+          - {platform: win32-x64, runner: windows-2025, download: win32-x64-archive}
+          - {platform: darwin-arm64, runner: macos-15, download: darwin-arm64}
+          - {platform: darwin-x64, runner: macos-15-intel, download: darwin}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: probex-${{ matrix.platform }}
+          path: dist
+      - name: Install local package in an isolated VS Code profile
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          DOWNLOAD: ${{ matrix.download }}
+        run: |
+          set -euo pipefail
+          extension=$(node -p 'const p=require("./package.json"); p.publisher+"."+p.name+"@"+p.version')
+          work=$(mktemp -d)
+          cp dist/*-"$PLATFORM".vsix "$work/package.vsix"
+          cd "$work"
+          curl -fsSL --retry 3 "https://update.code.visualstudio.com/latest/$DOWNLOAD/stable" -o vscode.archive
+          case "$PLATFORM" in
+            linux-*) tar -xzf vscode.archive; cli=./VSCode-linux-x64/bin/code ;;
+            win32-*) python -m zipfile -e vscode.archive vscode; cli=./vscode/bin/code.cmd ;;
+            darwin-*) ditto -x -k vscode.archive .; cli="./Visual Studio Code.app/Contents/Resources/app/bin/code" ;;
+          esac
+          args=(--user-data-dir "$PWD/profile" --extensions-dir "$PWD/extensions")
+          "$cli" "${args[@]}" --version
+          "$cli" "${args[@]}" --install-extension "$PWD/package.vsix"
+          "$cli" "${args[@]}" --list-extensions --show-versions | tr -d '\r' | grep -Fxi "$extension"
+          node -e '
+            const fs = require("fs");
+            const [id, version] = process.argv[1].split("@");
+            const installed = JSON.parse(fs.readFileSync("extensions/extensions.json", "utf8"))
+              .find(e => e.identifier.id.toLowerCase() === id.toLowerCase() && e.version === version);
+            if (!installed || installed.metadata.targetPlatform !== process.env.PLATFORM)
+              throw Error("Unexpected installed extension or platform");
+            console.log(id, version, installed.metadata.targetPlatform);
+          ' "$extension"

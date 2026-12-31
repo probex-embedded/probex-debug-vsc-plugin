@@ -26,3 +26,6 @@ jobs:
       # tests/*.test.cjs uses simulated probes. Hardware runs stay in scripts/hil-*.
       - name: Run software tests
         run: npm test
+
+  vsix:
+    uses: ./.github/workflows/build-vsix.yml
