@@ -2,6 +2,9 @@ name: ProbeX VSIX
 on:
   workflow_dispatch:
     inputs:
+      verified_run_id:
+        description: Optional successful main push run of software-tests.yml for the tagged commit
+        type: string
       host_tools_ref:
         description: probex-host-tools ref used to build native runtimes
         type: string
@@ -28,30 +31,56 @@ env:
   PYTHONUTF8: '1'
 jobs:
   package:
+    if: inputs.verified_run_id == ''
     uses: ./.github/workflows/build-vsix.yml
     with:
       host_tools_ref: ${{ inputs.host_tools_ref }}
   check_release:
     needs: package
-    if: github.event_name == 'workflow_dispatch' && (inputs.github_release || inputs.publish_marketplace || inputs.publish_openvsx)
+    if: >-
+      !cancelled() && (inputs.github_release || inputs.publish_marketplace || inputs.publish_openvsx) &&
+      (needs.package.result == 'success' || (inputs.verified_run_id != '' && needs.package.result == 'skipped'))
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Verify CI provenance for the selected tag
+        if: inputs.verified_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.verified_run_id }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" | jq -e '
+            .event == "push" and .head_branch == "main" and
+            .path == ".github/workflows/software-tests.yml" and
+            .head_sha == env.GITHUB_SHA and .conclusion == "success"'
       - uses: actions/download-artifact@v7
         with:
           pattern: probex-*
           merge-multiple: true
           path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.verified_run_id || github.run_id }}
       - name: Check release identity and public gallery resources
         run: |
           test "$GITHUB_REF" = "refs/tags/v$(node -p 'require("./package.json").version')"
+          test "$(find dist -type f -name '*.vsix' | wc -l)" -eq 4
           python -B scripts/release-files.py gallery dist
+      - uses: actions/upload-artifact@v6
+        with:
+          name: verified-vsix
+          path: dist/*.vsix
+          if-no-files-found: error
+          compression-level: 0
 
   publish_marketplace:
     needs: check_release
-    if: inputs.publish_marketplace
+    if: "!cancelled() && needs.check_release.result == 'success' && inputs.publish_marketplace"
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -62,8 +91,7 @@ jobs:
           node-version: '22'
       - uses: actions/download-artifact@v7
         with:
-          pattern: probex-*
-          merge-multiple: true
+          name: verified-vsix
           path: dist
       - name: Publish VSIXs with Marketplace Trusted Publishing
         env:
@@ -88,8 +116,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
-          pattern: probex-*
-          merge-multiple: true
+          name: verified-vsix
           path: dist
       - run: cd dist && sha256sum *.vsix > SHA256SUMS
       - if: inputs.publish_openvsx
@@ -101,4 +128,7 @@ jobs:
       - if: inputs.github_release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*.vsix dist/SHA256SUMS
+        run: |
+          sed '1d; /^---$/,$d' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "ProbeX Debug ${GITHUB_REF_NAME#v}" \
+            --notes-file "$RUNNER_TEMP/notes.md" dist/*.vsix dist/SHA256SUMS

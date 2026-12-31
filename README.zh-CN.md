@@ -12,7 +12,7 @@
 - **RTOS 分析**　通过 RTT 实时跟随 SystemView，也可录制或回放，用双游标选取区间，分清任务执行、就绪等待与中断抢占。停机后可沿任务栈回到源码。
 - **AI 协作**　选中停机现场或时间区间，把可读摘要和结构化数据交给 VS Code 模型或 ACP 智能体。离线调试无需 AI 账号。
 
-**0.1.2** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
+**0.1.3** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
 
 > [使用手册](docs/USER_GUIDE.md) · [Marketplace 介绍页](MARKETPLACE.md) · [更新记录](CHANGELOG.md) · [目标适配与验证范围](docs/portability/README.md) · [ACP 协作适配器](docs/acp.md)
 
@@ -121,6 +121,8 @@
 ## 从源码构建
 
 需要 Python 3.12+、Node.js、Rust `1.87.0`，以及同级目录下的 [`probex-host-tools`](https://github.com/probex-embedded/probex-host-tools) 仓库。
+
+CI 使用 `f586379` 及其递归子模块。每次 Push 和 PR 都运行 `npm test`，并在隔离的 VS Code 配置中安装本次编译的各平台 VSIX。整个过程无需探针，也不会发布。
 
 `--platform` 支持：`linux-x64`、`linux-arm64`、`win32-x64`、`win32-arm64`、`darwin-arm64`、`darwin-x64`。
 

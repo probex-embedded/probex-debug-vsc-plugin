@@ -11,7 +11,7 @@
 - **RTOS analysis** — Follow live SystemView over RTT without saving a recording. See when tasks ran, how long they waited and where interrupts took over. Follow a stopped task into its call stack and source.
 - **AI collaboration** — Share a selected stop or timeline interval with a VS Code language model or an ACP agent. The model gets structured data alongside the summary you can read.
 
-**0.1.2** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
+**0.1.3** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
 
 > [User Guide](docs/USER_GUIDE.md) · [Marketplace Overview](MARKETPLACE.md) · [Changelog](CHANGELOG.md) · [Target Support & Portability](docs/portability/README.md) · [ACP Integration](docs/acp.md)
 
@@ -120,6 +120,8 @@ Capabilities depend on the target, probe firmware and programming algorithm. Liv
 ## Building from Source
 
 Requires Python 3.12+, Node.js, Rust `1.87.0`, and a sibling checkout of [`probex-host-tools`](https://github.com/probex-embedded/probex-host-tools).
+
+CI uses commit `f586379` with its recursive submodules. Push and PR checks run `npm test` and install each newly built VSIX in an isolated VS Code profile. They require no probe and publish nothing.
 
 Supported `--platform` values: `linux-x64`, `linux-arm64`, `win32-x64`, `win32-arm64`, `darwin-arm64`, `darwin-x64`.
 

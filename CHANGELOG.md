@@ -1,3 +1,21 @@
+# ProbeX Debug 0.1.3
+
+## English
+
+- Follow Flash comparison, programming, verification and reset in VS Code. Unchanged sectors are skipped.
+- Speed up HPM6E Flash programming and software breakpoints. The temporary loader restores the RAM it uses and verifies each rewritten sector.
+- Add HPM6E8Y, GD32F503 and GD32VW553 targets. GD32VW553 support has been tested offline only.
+- Fix stale stack frame queries during rapid stepping and restore attempted RAM writes if download verification fails.
+
+## 简体中文
+
+- 在 VS Code 中查看 Flash 比对、擦写、校验和复位进度，自动跳过内容相同的扇区。
+- 加快 HPM6E 烧写和 Flash 软件断点操作。临时加载器用完后恢复 RAM，逐扇区完整校验回写内容。
+- 增加 HPM6E8Y、GD32F503 和 GD32VW553 支持。GD32VW553 目前仅通过离线验证。
+- 修复快速继续和单步时旧栈帧查询报错的问题。RAM 下载校验失败时，恢复已尝试写入的区域。
+
+---
+
 # ProbeX Debug 0.1.2
 
 **Marketplace packaging fix** · All four platform packages now declare public visibility. The release checks verify the visibility and platform of each VSIX before upload. Debugging features and the UI are unchanged from 0.1.1.

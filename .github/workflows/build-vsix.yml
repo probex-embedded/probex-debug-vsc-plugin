@@ -133,7 +133,19 @@ jobs:
             const [id, version] = process.argv[1].split("@");
             const installed = JSON.parse(fs.readFileSync("extensions/extensions.json", "utf8"))
               .find(e => e.identifier.id.toLowerCase() === id.toLowerCase() && e.version === version);
-            if (!installed || installed.metadata.targetPlatform !== process.env.PLATFORM)
+            // Local VSIX installs can omit the gallery targetPlatform field.
+            if (!installed || installed.metadata.source !== "vsix" ||
+                (installed.metadata.targetPlatform && installed.metadata.targetPlatform !== process.env.PLATFORM))
               throw Error("Unexpected installed extension or platform");
-            console.log(id, version, installed.metadata.targetPlatform);
+            const path = require("node:path");
+            const runtime = path.join("extensions", installed.relativeLocation, "native", "runtime", process.env.PLATFORM);
+            const exe = path.join(runtime, process.platform === "win32" ? "probex-mcp.exe" : "probex-mcp");
+            const manifest = JSON.parse(fs.readFileSync(path.join(runtime, "manifest.json"), "utf8"));
+            const digest = require("node:crypto").createHash("sha256").update(fs.readFileSync(exe)).digest("hex");
+            if (digest !== manifest.sha256) throw Error("Installed runtime checksum mismatch");
+            const actual = require("node:child_process").execFileSync(exe, ["--version"], {encoding:"utf8",timeout:30000}).trim();
+            if (actual !== manifest.version) throw Error("Unexpected runtime version: " + actual);
+            const host = process.platform + "-" + process.arch;
+            if (host !== process.env.PLATFORM) throw Error("Unexpected install host: " + host);
+            console.log(id, version, host, actual);
           ' "$extension"

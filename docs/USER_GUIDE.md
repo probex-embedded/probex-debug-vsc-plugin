@@ -1,4 +1,4 @@
-# ProbeX Debug 0.1.2 · 使用指南 / User guide
+# ProbeX Debug 0.1.3 · 使用指南 / User guide
 
 ## 安装 / Installation
 
@@ -6,10 +6,10 @@
 
 | 主机 / Host | VSIX | 选择与准备 / Requirements |
 | --- | --- | --- |
-| Windows x64 | `probex-debug-0.1.2-win32-x64.vsix` | WinUSB |
-| Linux x64 | `probex-debug-0.1.2-linux-x64.vsix` | 当前用户需有探针访问权限 / USB device permissions |
-| macOS Apple Silicon | `probex-debug-0.1.2-darwin-arm64.vsix` | VS Code arm64 |
-| macOS Intel | `probex-debug-0.1.2-darwin-x64.vsix` | VS Code x64 |
+| Windows x64 | `probex-debug-0.1.3-win32-x64.vsix` | WinUSB |
+| Linux x64 | `probex-debug-0.1.3-linux-x64.vsix` | 当前用户需有探针访问权限 / USB device permissions |
+| macOS Apple Silicon | `probex-debug-0.1.3-darwin-arm64.vsix` | VS Code arm64 |
+| macOS Intel | `probex-debug-0.1.3-darwin-x64.vsix` | VS Code x64 |
 
 在 Mac 上运行 `code --version` 查看最后一行架构。若 Apple Silicon 上运行的是 Rosetta 下的 Intel 版 VS Code，请选择 x64。没有安装 code 命令时，可在“关于 Visual Studio Code”中查看架构，直接用菜单安装。
 
@@ -17,32 +17,32 @@ On Mac, check the last line of `code --version` or open **About Visual Studio Co
 
 1. 先结束已有调试会话。如果已安装旧 ID 的版本，请先按下方升级说明停用它。按 Ctrl+Shift+X（macOS 使用 ⇧⌘X），在扩展视图的「…」菜单选择「从 VSIX 安装…」，打开对应文件。按 VS Code 提示重新加载窗口。
 2. 如果已经装过同版本体验包，在安装包目录运行下方对应命令覆盖安装。若未配置 code 命令，可使用上面的菜单。
-3. 在扩展视图搜索 `@id:ProbeXEmbedded.probex-debug`，确认已启用且版本为 0.1.2。打开工程，按 F1 搜索 ProbeX。只想浏览源码时可以离线打开 ELF，无需连接开发板。
+3. 在扩展视图搜索 `@id:ProbeXEmbedded.probex-debug`，确认已启用且版本为 0.1.3。打开工程，按 F1 搜索 ProbeX。只想浏览源码时可以离线打开 ELF，无需连接开发板。
 
 Use VS Code desktop 1.85 or newer. End active debug sessions, then open **Extensions → … → Install from VSIX…**. Select the file for your host and reload if prompted. To replace a build with the same version, run the matching command from the download folder.
 
 **Windows x64**
 
 ```powershell
-code --install-extension .\probex-debug-0.1.2-win32-x64.vsix --force
+code --install-extension .\probex-debug-0.1.3-win32-x64.vsix --force
 ```
 
 **Linux x64**
 
 ```sh
-code --install-extension ./probex-debug-0.1.2-linux-x64.vsix --force
+code --install-extension ./probex-debug-0.1.3-linux-x64.vsix --force
 ```
 
 **macOS Apple Silicon (arm64)**
 
 ```sh
-code --install-extension ./probex-debug-0.1.2-darwin-arm64.vsix --force
+code --install-extension ./probex-debug-0.1.3-darwin-arm64.vsix --force
 ```
 
 **macOS Intel (x64)**
 
 ```sh
-code --install-extension ./probex-debug-0.1.2-darwin-x64.vsix --force
+code --install-extension ./probex-debug-0.1.3-darwin-x64.vsix --force
 ```
 
 安装包已包含 ProbeX 调试运行时、SWO 接收程序和 Insight ELF/DWARF 引擎。无需另装 GDB、GDB Server、ProbeX Insight 或 Node.js。编译工程仍需工程自己的工具链。

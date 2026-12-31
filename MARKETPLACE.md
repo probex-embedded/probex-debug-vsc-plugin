@@ -41,7 +41,7 @@ Enable `catchFaults` to decode HFSR and CFSR flags and unwind the exception fram
 
 ![Cortex-M85 HardFault decoded with HFSR/CFSR flags and automatic stack unwind to the faulting instruction](docs/marketplace/hardfault.png)
 
-**0.1.2** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 & x64 · English / 简体中文 · [BSD-3-Clause](LICENSE)
+**0.1.3** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 & x64 · English / 简体中文 · [BSD-3-Clause](LICENSE)
 
 [github.com/probex-embedded](https://github.com/probex-embedded) · [Extension Repo](https://github.com/probex-embedded/probex-debug-vsc-plugin) · [probex-host-tools](https://github.com/probex-embedded/probex-host-tools) · [User Guide](docs/USER_GUIDE.md) · [Target Matrix](docs/portability/README.md) · [ACP Spec](docs/acp.md) · [Changelog](CHANGELOG.md) · [Notices](THIRD_PARTY.md)
 
@@ -73,7 +73,7 @@ Acceleration depends on probe firmware and target support. APv2 hardware-timed s
 - **分析调度延迟。** 对比任务执行、就绪等待和中断活动，支持 SystemView 录制、回放和 CSV 导出。
 - **按需与 AI 协作。** 将选定的停机现场或时间线区间交给 VS Code 模型或 ACP 智能体分析。本地调试可完全离线使用。
 
-**0.1.2** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 与 x64 · 中英文免重启切换 · [BSD-3-Clause](LICENSE)
+**0.1.3** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 与 x64 · 中英文免重启切换 · [BSD-3-Clause](LICENSE)
 
 [github.com/probex-embedded](https://github.com/probex-embedded) · [扩展仓库](https://github.com/probex-embedded/probex-debug-vsc-plugin) · [probex-host-tools](https://github.com/probex-embedded/probex-host-tools) · [使用指南](docs/USER_GUIDE.md) · [目标适配矩阵](docs/portability/README.md) · [ACP 规范](docs/acp.md) · [更新记录](CHANGELOG.md) · [第三方声明](THIRD_PARTY.md)
 
