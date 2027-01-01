@@ -11,7 +11,7 @@
   "cmd.record": "Record Scope, SWO or SystemView",
   "cmd.openRecording": "Open Recording",
   "extension.name": "ProbeX Debug",
-  "extension.description": "Embedded debugging with ProbeX, linked source and disassembly, memory, registers, RTT, and waveform capture.",
+  "extension.description": "Debug Cortex-M and RISC-V with ProbeX. Inspect registers, RTT and waveforms, or ask VS Code Chat to measure live signals.",
   "extension.trust": "Restricted Mode allows offline ELF analysis and source navigation in the workspace. Hardware debugging requires a trusted workspace.",
   "sourceFileMap": "Map source directories from the ELF build host to local directories. Relative paths use the workspace root. The longest matching prefix wins.",
   "language.description": "Switch the ProbeX interface language immediately and keep the current debug session.",

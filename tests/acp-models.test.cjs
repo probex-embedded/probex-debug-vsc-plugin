@@ -5,7 +5,8 @@ const {provider}=require("../native/acp.cjs");
 const {createModelController}=require("../native/model.cjs");
 function setup(t,mode){
   const folder=fs.mkdtempSync(path.join(os.tmpdir(),"probex-acp-")),trace=path.join(folder,"trace");
-  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
+  // On Windows the exiting agent can briefly retain its working directory.
+  t.after(()=>fs.promises.rm(folder,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
   const adapter=provider([process.execPath,require.resolve("../scripts/lm-fixture/stdio.cjs"),mode,trace],folder);
   const messages=[],vscode={workspace:{isTrusted:true},CancellationTokenSource:class{
     token={onCancellationRequested:()=>({dispose(){}})};

@@ -1,3 +1,23 @@
+# ProbeX Debug 0.1.4
+
+## English
+
+- Ask the model selected in VS Code Chat to measure a running target with `#probeXLive`. It can reuse the active connection, find ELF variables, capture up to eight channels per window and request more evidence. `#probeX` still reads cached data.
+- Inspect verified claims in **Output → ProbeX Live**. Motor diagnostics compare commands and feedback in the same window and check speed against tachometer counts. Chat composes its own answer, so check any additional claims against the report.
+- Choose a VS Code model or an ACP agent in Debug Notes. Review the provider before sharing measurements.
+- Select HPM XPI Flash acceleration by bank geometry and ILM mapping.
+- Open Run and Debug by default in the motor demo.
+
+## 简体中文
+
+- 在 VS Code 主 Chat 中使用 `#probeXLive`，让所选模型复用当前调试连接，查找 ELF 变量、自选通道、采集波形，必要时补采。每窗最多 8 路。`#probeX` 仍只读缓存。
+- 在 **输出 → ProbeX Live** 查看逐条核验稿。电机诊断会对比同窗指令与反馈，并结合转速和测速计数判断停转。主 Chat 自行撰写回答，额外结论需另行核对。
+- 在调试记录中选择 VS Code 模型或 ACP 代理。分享测量数据前请确认提供方。
+- 根据 Flash 存储区布局和 ILM 映射选择 HPM XPI 编程加速方式。
+- 电机演示工程默认打开「运行和调试」侧栏。
+
+---
+
 # ProbeX Debug 0.1.3
 
 ## English

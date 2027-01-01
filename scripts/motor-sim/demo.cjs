@@ -47,7 +47,7 @@ require("../hil-fixture.cjs").runCase({name:deepseek?"deepseek":blind?"unguided"
   fs.writeFileSync(project+"/.vscode/launch.json",JSON.stringify({version:"0.2.0",configurations:[
     {type:"probex",name:"MotorSim · RAM",request:"launch",probe,board:"hpm6e00evk"}]}));
 },settings:{"window.title":"ProbeX Debug · HPM6E80 RAM 电机仿真 · "+(nativeTools?"VS Code #probeXLive 接口测试":blind?"ACP 模型盲测":"ACP 规则测试"),"git.enabled":false,
-  "debug.openDebug":"neverOpen","debug.toolBarLocation":"commandCenter",
+  "debug.toolBarLocation":"commandCenter",
   "probex.acpCommand":nativeTools?[]:liveCommand??(blind?[process.execPath,__dirname+"/blind.cjs",require("node:os").homedir(),model??"",effort]:[process.execPath,__dirname+"/diagnostic.cjs"])}},async({project,page,frame,click,delay,key,openSetup,shot,data})=>{
   const current=()=>JSON.parse(fs.readFileSync(data+"/current.json","utf8"));
   let sessionId,latest=0,previous;

@@ -11,7 +11,7 @@
   "cmd.record": "记录示波器、SWO 或 SystemView",
   "cmd.openRecording": "打开采集记录",
   "extension.name": "ProbeX Debug",
-  "extension.description": "ProbeX 嵌入式调试、源码与汇编联动、内存、寄存器、RTT 和波形采集。",
+  "extension.description": "使用 ProbeX 调试 Cortex-M 和 RISC-V，查看寄存器、RTT 与波形，或在 VS Code Chat 中让 AI 实时采集并分析信号。",
   "extension.trust": "受限模式下可离线查看 ELF，关联工作区内的源码。真机调试需要受信任的工作区。",
   "sourceFileMap": "ELF 编译机上的源码目录与本地目录的对应关系。可使用工作区相对路径，优先匹配更具体的目录。",
   "language.description": "立即切换 ProbeX 界面语言，保留当前调试会话。",

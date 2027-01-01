@@ -10,11 +10,21 @@
 - **工程联动**　在 HPM SDK Explorer 选择示例、开发板和构建类型，按 F5 自动构建并调试实际生成的 ELF。独立工程继续使用自己的启动配置。
 - **外设**　展开寄存器即可查看 SVD 原文、位范围和位域说明。
 - **RTOS 分析**　通过 RTT 实时跟随 SystemView，也可录制或回放，用双游标选取区间，分清任务执行、就绪等待与中断抢占。停机后可沿任务栈回到源码。
-- **AI 协作**　选中停机现场或时间区间，把可读摘要和结构化数据交给 VS Code 模型或 ACP 智能体。离线调试无需 AI 账号。
+- **AI 实时诊断**　在 VS Code 主 Chat 中提问，让当前模型复用调试连接，查找变量、采集波形、核对判断。ProbeX 调试记录也支持 ACP 代理。
 
-**0.1.3** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
+**0.1.4** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
 
 > [使用手册](docs/USER_GUIDE.md) · [Marketplace 介绍页](MARKETPLACE.md) · [更新记录](CHANGELOG.md) · [目标适配与验证范围](docs/portability/README.md) · [ACP 协作适配器](docs/acp.md) · [主 Chat 真机验证与复现](docs/validation/main-chat/README.md)
+
+## 在 VS Code 主 Chat 里让 AI 实测
+
+1. 在受信任的工作区启动 ProbeX 硬件调试，加载与板上程序匹配的 ELF。保持程序运行，示波器空闲。
+2. 在 VS Code 主 Chat 选择支持扩展工具的模型和模式，启用 **ProbeX · 实时测量**，输入 **`#probeXLive 这台电机现在有什么异常？`**
+3. 模型可以自行搜索变量、选择通道，每次最多采集 8 路。证据不足时可以补采。打开 **输出 → ProbeX Live**，对照工具调用、逐条核验稿和最终回答。
+
+例如，B 相电流一直为零，是电流没有通过，还是反馈卡在零？在三线制且另两相测量可信时，插件可用同一窗口的 A、C 两相反推 B 相，再与指令比较。[开发板电机仿真盲测](docs/validation/main-chat/README.md)中，两种工况的均方根误差分别约为 **3698 mA** 和 **2.23 mA**。这两个数只代表本次测量，不能当作通用诊断阈值。
+
+工具只读，不会写入、暂停或复位目标。每次采集只覆盖一段时间。主 Chat 自行决定是否调用工具并生成最终回答，只有核验稿内的判断经过校验。提问前请确认调试数据可以发送给所选模型提供方。只看缓存可用 `#probeX`，也可在调试记录中[配置 ACP 代理](docs/acp.md)。
 
 ![源码、汇编、寄存器与内存联动](docs/marketplace/breakpoint.png)
 

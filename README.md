@@ -9,11 +9,21 @@
 - **Live observation** — Attach without automatically halting or resetting the target. Plot variables, compare memory and follow RTT logs while firmware runs.
 - **Project integration** — With HPM SDK Explorer, select a sample, board and build type, then press F5. ProbeX finds the built ELF. Standalone projects keep their own launch configuration.
 - **RTOS analysis** — Follow live SystemView over RTT without saving a recording. See when tasks ran, how long they waited and where interrupts took over. Follow a stopped task into its call stack and source.
-- **AI collaboration** — Share a selected stop or timeline interval with a VS Code language model or an ACP agent. The model gets structured data alongside the summary you can read.
+- **AI live diagnostics** — Ask the model selected in VS Code Chat to find variables, capture waveforms and check a diagnosis over the active ProbeX connection. ProbeX Debug Notes also supports ACP agents.
 
-**0.1.3** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
+**0.1.4** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
 
 > [User Guide](docs/USER_GUIDE.md) · [Marketplace Overview](MARKETPLACE.md) · [Changelog](CHANGELOG.md) · [Target Support & Portability](docs/portability/README.md) · [ACP Integration](docs/acp.md) · [Main Chat hardware validation (中文)](docs/validation/main-chat/README.md)
+
+## Ask VS Code Chat to measure a running target
+
+1. In a trusted workspace, start a ProbeX hardware session with the matching ELF. Leave the firmware running and the oscilloscope idle.
+2. In VS Code Chat, select a model and mode that support extension tools. Enable **ProbeX · Live Measurement** and ask **`#probeXLive What is wrong with this motor right now?`**
+3. The model can search symbols, select up to eight channels per capture and request another window if evidence is missing. Open **Output → ProbeX Live** to compare the tool calls and verified report with the answer.
+
+For example, a zero current reading could mean an open circuit or a stuck sensor. With a three-wire motor and two reliable measurements, ProbeX can reconstruct the third current and compare it with its command in the same window. In the [board simulation](docs/validation/main-chat/README.md), the two cases had RMS errors of **3698 mA** and **2.23 mA** respectively. These are measurements from the example, not diagnostic thresholds.
+
+The tool cannot write, pause or reset the target. Each capture covers a limited interval. Chat decides whether to call tools and writes the final answer. Only claims in the verified report have passed the checks. Review what you can share with the selected provider before asking. Use `#probeX` for cached data, or [configure an ACP agent](docs/acp.md) in Debug Notes.
 
 ![Source, disassembly, registers and memory at one stop](docs/marketplace/breakpoint.png)
 

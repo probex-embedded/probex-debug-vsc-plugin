@@ -4,6 +4,16 @@
 
 Debug Cortex-M and RISC-V with native VS Code breakpoints, Call Stack and Watch. A single VSIX includes the ProbeX runtime, SWO receiver and Insight ELF/DWARF engine. Keep your toolchain. No GDB or separate debug server required.
 
+## AI live diagnostics in VS Code Chat
+
+**`#probeXLive What is wrong with this motor right now?`**
+
+Start a ProbeX hardware session in a trusted workspace with a matching ELF. Keep the program running and the scope idle. Choose a model and mode that support extension tools in VS Code Chat. The model can use the existing connection to find variables, capture up to eight channels at once and collect more evidence.
+
+If a phase reads zero, ProbeX can compare its command with current reconstructed from the other two phases in the same capture. Check **Output → ProbeX Live** for the verified report. Chat writes the final answer independently. Only reported checks are verified.
+
+The tool is read-only. Check that you can share the data with the selected provider. Use `#probeX` for cached data. [Debug Notes also supports ACP](docs/acp.md).
+
 ## Highlights
 
 - **Debug multiple RISC-V cores.** Launch the primary hart and attach to a secondary hart on the same probe. Switch between independent ELF files, registers, call stacks and Watch values.
@@ -41,7 +51,7 @@ Enable `catchFaults` to decode HFSR and CFSR flags and unwind the exception fram
 
 ![Cortex-M85 HardFault decoded with HFSR/CFSR flags and automatic stack unwind to the faulting instruction](docs/marketplace/hardfault.png)
 
-**0.1.3** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 & x64 · English / 简体中文 · [BSD-3-Clause](LICENSE)
+**0.1.4** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 & x64 · English / 简体中文 · [BSD-3-Clause](LICENSE)
 
 [github.com/probex-embedded](https://github.com/probex-embedded) · [Extension Repo](https://github.com/probex-embedded/probex-debug-vsc-plugin) · [probex-host-tools](https://github.com/probex-embedded/probex-host-tools) · [User Guide](docs/USER_GUIDE.md) · [Target Matrix](docs/portability/README.md) · [ACP Spec](docs/acp.md) · [Changelog](CHANGELOG.md) · [Notices](THIRD_PARTY.md)
 
@@ -54,6 +64,16 @@ Acceleration depends on probe firmware and target support. APv2 hardware-timed s
 **一支探针调试多个核。示波器持续采样时，也能查看变量、内存和 RTT 日志。**
 
 在 VS Code 原生断点、调用栈和 Watch 中调试 Cortex-M 与 RISC-V。单个 VSIX 内置 ProbeX 运行时、SWO 接收器和 Insight ELF/DWARF 引擎。沿用现有工具链，无需 GDB 或独立调试服务器。
+
+### 在 VS Code 主 Chat 里实时诊断
+
+**`#probeXLive 这台电机现在有什么异常？`**
+
+在受信任的工作区启动 ProbeX 硬件调试，加载匹配的 ELF，保持程序运行、示波器空闲。在 VS Code 主 Chat 中选择支持扩展工具的模型和模式。模型可以复用现有连接自主查找变量、选择通道、采集波形，证据不足时再补采。每次最多采集 8 路。
+
+例如，某相电流读数为零时，在三线制且另两相可信的前提下，插件可以反推该相电流，与同窗指令比较，帮助区分通路缺相和反馈卡零。打开 **输出 → ProbeX Live** 查看核验稿。主 Chat 自行生成回答，只有核验稿中的判断经过校验。
+
+工具只读。请先确认数据可发送给所选模型提供方。使用 `#probeX` 可只读缓存，[调试记录也支持 ACP](docs/acp.md)。
 
 ### 功能亮点
 
@@ -73,7 +93,7 @@ Acceleration depends on probe firmware and target support. APv2 hardware-timed s
 - **分析调度延迟。** 对比任务执行、就绪等待和中断活动，支持 SystemView 录制、回放和 CSV 导出。
 - **按需与 AI 协作。** 将选定的停机现场或时间线区间交给 VS Code 模型或 ACP 智能体分析。本地调试可完全离线使用。
 
-**0.1.3** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 与 x64 · 中英文免重启切换 · [BSD-3-Clause](LICENSE)
+**0.1.4** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 与 x64 · 中英文免重启切换 · [BSD-3-Clause](LICENSE)
 
 [github.com/probex-embedded](https://github.com/probex-embedded) · [扩展仓库](https://github.com/probex-embedded/probex-debug-vsc-plugin) · [probex-host-tools](https://github.com/probex-embedded/probex-host-tools) · [使用指南](docs/USER_GUIDE.md) · [目标适配矩阵](docs/portability/README.md) · [ACP 规范](docs/acp.md) · [更新记录](CHANGELOG.md) · [第三方声明](THIRD_PARTY.md)
 
