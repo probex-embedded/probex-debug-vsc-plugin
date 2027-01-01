@@ -57,8 +57,24 @@ exports.activate = function activate(context) {
   // Keep teardown reachable even after the session leaves the visible list.
   const closingSessions=new Set();
   exports.deactivate=()=>Promise.all([...closingSessions,...[...sessions.values()].map(e=>e.adapter.end())]);
-  const chatAvailable=registerChat(vscode,context,()=>chatContext(current,link.focus));
-  const language=createModelController({vscode,send:m=>views.send("ai",m),read:items=>{
+  const capture=()=>workspace.isTrusted && require("./native/chat-capture.cjs").bindCapture(()=>current);
+  let liveOutput;
+  function logMeasurement(input,value){
+    if(!liveOutput){
+      liveOutput=win.createOutputChannel("ProbeX Live");
+      context.subscriptions.push(liveOutput);
+    }
+    const {session,id,rate,count,attempts,accepted,rejected,gaps,passed,closed,error}=value;
+    liveOutput.appendLine(JSON.stringify({time:Date.now(),action:input?.action,session,id,rate,count,
+      attempts,accepted,rejected,gaps,passed,closed,error}));
+    if(value.checkedObservations)liveOutput.appendLine(value.checkedObservations);
+    if(value.details)liveOutput.appendLine(value.details);
+    if(value.report)liveOutput.appendLine(value.closed?
+      "── ProbeX Live ──\n"+value.report+"\n─────────────────":value.report);
+  }
+  const chatAvailable=registerChat(vscode,context,()=>chatContext(current,link.focus),capture,logMeasurement);
+  const language=createModelController({vscode,capture,
+    send:m=>views.send("ai",m),read:items=>{
     const scene=chatContext(current,link.focus);
     const id=items?.find(i=>i.windowId!=null)?.windowId;
     if(scene.instruments && Number.isInteger(id))scene.instruments.cited=current.live?.frameFor(id);
@@ -511,6 +527,7 @@ exports.activate = function activate(context) {
       }
       if(kind==="ai" && message.tab==="scope" && activeHardware() && Number.isInteger(message.windowId)){
         const {data}=current.live;
+        if(message.generation!==data.generation)return;
         const frame=current.live.frameFor(message.windowId);
         return views.showTools("scope",null,{id:message.windowId,generation:data.generation,frame});
       }

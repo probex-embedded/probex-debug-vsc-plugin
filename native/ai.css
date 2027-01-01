@@ -82,7 +82,7 @@ article{padding:8px 12px 10px;border-bottom:1px solid var(--line)}
 .links button{padding:3px 0}
 .turn .question{background:var(--bubble);padding:9px 13px;max-width:94%;width:fit-content;margin:4px 0 10px auto;border-radius:10px 10px 3px 10px;line-height:1.6}
 .turn .links button{background:var(--box);border:1px solid var(--line);padding:2px 6px;border-radius:4px}
-.turn .model{display:flex;align-items:center;gap:7px;margin:13px 0 6px;color:var(--text);font-weight:600}
+.turn .model{display:flex;align-items:center;gap:7px;margin:13px 0 6px;color:var(--text);font-weight:600;overflow-wrap:anywhere}
 .turn .model::before{content:"";height:7px;width:7px;border-radius:50%;background:var(--violet)}
 .turn .answer{font-size:13px;line-height:1.8}
 .turn .answer code{color:var(--blue);background:var(--box);padding:1px 4px}
@@ -106,7 +106,8 @@ article{padding:8px 12px 10px;border-bottom:1px solid var(--line)}
 #menu button{display:flex;justify-content:start;padding:6px;width:100%;gap:8px}
 #menu .spacer{width:14px}
 #menu small,#modelStatus{font-size:12px;color:var(--muted);white-space:normal}
-#menu button small{margin-left:auto}
+#menu button small{margin-left:auto;max-width:47%;overflow-wrap:anywhere}
+#menu [data-action=query-stdio]{color:var(--blue)}
 #modelStatus:not(:empty){padding:5px 8px}
 .rule{border-top:1px solid var(--line);margin:4px}
 dialog{position:fixed;background:var(--bg);border:1px solid var(--line);color:inherit;width:95%;height:80%;padding:0;border-radius:4px}
@@ -140,3 +141,10 @@ dialog::backdrop{background:#080c1160}
   #plan{padding-block:3px}
   #prompt{min-height:23px}
 }
+.measurement{display:flex;align-items:flex-start;gap:5px;padding:3px 0;color:var(--muted);font-size:12px}
+.measurement details{flex:1;min-width:0}
+.measurement summary{cursor:pointer;overflow-wrap:anywhere}
+.measurement summary:hover{color:var(--text)}
+.measurement.failed summary{color:var(--red)}
+.measurement pre{max-height:210px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--box);padding:8px;font:11px/1.55 var(--mono)}
+.measurement .link{flex:none;padding:0}

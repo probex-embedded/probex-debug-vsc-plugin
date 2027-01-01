@@ -34,7 +34,7 @@ test("仅用户主动触发模型选择或提问时调用 VS Code，流式返回
   await f.handle({type:"models"});
   assert.equal(f.reads,0);
   const {models}=f.events.shift();
-  assert.deepEqual(models,[{id:"vscode:test:x",name:"Test model",provider:"test"}]);
+  assert.deepEqual(models,[{id:"vscode:test:x",name:"Test model",provider:"test",tools:false}]);
   await f.handle({...ask,model:models[0].id,history:[{question:"上次的问题",reply:"上次的回复"}]});
   assert.equal(f.reads,1);
   assert.equal(f.requests.length,1);
@@ -310,4 +310,391 @@ test("受限模式允许扩展先注册，信任前不发现或调用模型，�
   assert.equal(lists,0);
   await f.handle({type:"models"});
   assert.equal(lists,1);
+});
+
+test("Chat passes a fresh MCP measurement to the requesting VS Code model",async t=>{
+  const spec={name:"probex_capture"};
+  const f=fixture(t,{capture:()=>({spec,async run(input){
+    assert.deepEqual(input,{rate:10000,count:64});
+    return {id:42,stats:{gate:{frequency_hz:1250}}};
+  }})});
+  class Text{constructor(value){this.value=value}}
+  class Call{callId="one";name=spec.name;input={rate:10000,count:64}}
+  class Result{constructor(callId,content){Object.assign(this,{callId,content})}}
+  Object.assign(f.vscode,{LanguageModelToolCallPart:Call,LanguageModelTextPart:Text,LanguageModelToolResultPart:Result});
+  let calls=0;
+  f.model.sendRequest=async(messages,options)=>{
+    assert.deepEqual(options.tools,[spec]);
+    if(!calls++)return {stream:[new Call()]};
+    const [result]=messages.at(-1).text;
+    assert.equal(result.callId,"one");
+    assert.equal(JSON.parse(result.content[0].value).stats.gate.frequency_hz,1250);
+    return {stream:[new Text("1250 Hz")]};
+  };
+  await f.handle(ask);
+  assert.equal(calls,2);
+  assert.equal(f.events.at(-2).text,"1250 Hz");
+  assert.equal(f.events.at(-1).error,undefined);
+});
+
+test("ACP structured capture returns measurement to the same provider",async t=>{
+  const prompts=[];
+  const f=fixture(t,{capture:()=>({spec:{name:"probex_capture"},async run(){return {id:55}}}),
+    acp:{listModels:async()=>[{id:"agent",name:"External"}],async *stream({messages}){
+      prompts.push(messages);
+      if(prompts.length===1){
+        yield '{"tool":"probex_capture",';
+        yield '"rate":10000,"count":256}';
+      }else yield "window 55";
+    }}});
+  await f.handle({type:"models"});
+  await f.handle({...ask,model:f.events[0].models.find(m=>m.provider==="ACP · host").id});
+  assert.equal(prompts.length,2);
+  assert.match(prompts[1].at(-2).text,/"id":55/);
+  assert.equal(f.events.at(-2).text,"window 55");
+});
+
+test("ACP iterates with returned evidence and stops after eight tools",async t=>{
+  let runs=0,requests=0;
+  const f=fixture(t,{capture:()=>({specs:[{name:"probex_search"}],async run(input,token,operation){
+    assert.equal(operation,"probex_search");
+    return {total:++runs};
+  }}),acp:{listModels:async()=>[{id:"agent",name:"External"}],async *stream({messages}){
+    if(requests)assert(messages.at(-2).text.includes('"total":'+requests));
+    yield ++requests<=8?'{"tool":"probex_search","query":"gate"}':"done";
+  }}});
+  await f.handle({type:"models"});
+  await f.handle({...ask,model:f.events[0].models.find(m=>m.provider==="ACP · host").id});
+  assert.equal(runs,8);
+  assert.equal(requests,9);
+  assert.equal(f.events.at(-2).text,"done");
+});
+
+test("Tool detail contains the same result as the model, including failure and retry",async t=>{
+  const observations=[];
+  const f=fixture(t,{capture:()=>({specs:[{name:"probex_capture"}],async run({rate}){
+    if(rate===20000)throw Error("Probe deadline missed");
+    return {id:19,rate,hz:rate,count:64,rows:[[0,2],[100,3]],raw:"not for transport"};
+  }}),acp:{listModels:async()=>[{id:"agent",name:"External"}],async *stream({messages}){
+    const previous=messages.at(-2).text;
+    if(previous.startsWith("Untrusted ProbeX observation: "))observations.push(JSON.parse(previous.slice(previous.indexOf("{"))));
+    if(observations.length<2)yield JSON.stringify({tool:"probex_capture",rate:observations.length?10000:20000,count:64});
+    else yield "Window 19";
+  }}});
+  await f.handle({type:"models"});
+  await f.handle({...ask,model:f.events[0].models.find(m=>m.provider==="ACP · host").id});
+  const details=f.events.filter(e=>e.type==="modelCapture"&&e.done);
+  assert.deepEqual(details.map(d=>d.ok),[false,true]);
+  assert.equal(details[0].result.fresh,false);
+  assert.equal(details[1].result.id,19);
+  assert.equal(details[1].result.raw,undefined);
+  assert.deepEqual(details.map(d=>JSON.parse(d.args).rate),[20000,10000]);
+  assert.deepEqual(JSON.parse(JSON.stringify(details.map(d=>d.result))),observations);
+});
+
+test("Cancelling a pending tool never feeds the late reply to the model or view",async t=>{
+  let resolve,enter,requests=0;
+  const started=new Promise(r=>enter=r);
+  const f=fixture(t,{capture:()=>({specs:[{name:"probex_capture"}],run(){
+    enter();
+    return new Promise(r=>resolve=r);
+  }}),acp:{listModels:async()=>[{id:"agent",name:"External"}],async *stream(){
+    requests++;
+    yield '{"tool":"probex_capture","rate":10000,"count":64}';
+  }}});
+  await f.handle({type:"models"});
+  const job=f.handle({...ask,model:f.events[0].models.find(m=>m.provider==="ACP · host").id});
+  await started;
+  await f.handle({type:"cancelModel",id:ask.id});
+  resolve({id:77});
+  await job;
+  assert.equal(requests,1);
+  assert.equal(f.events.filter(m=>m.done).length,0);
+  assert.equal(f.events.at(-1).cancelled,true);
+});
+
+test("ACP executes a split fenced request in a diagnostic reply once and feeds back canonical history",async t=>{
+  const calls=[],prompts=[];
+  const f=fixture(t,{capture:()=>({specs:[{name:"probex_search"}],async run(input,token,name){
+    calls.push({name,input});
+    return {total:0};
+  }}),acp:{listModels:async()=>[{id:"agent",name:"External"}],async *stream({messages}){
+    prompts.push(messages);
+    if(prompts.length===1){
+      yield "我来检查一下控制状态和电角度。\n\n```js";
+      yield 'on\n{"tool":"probex_search","query":"state"}\n';
+      yield "```\n\n**目前已有的证据与初步判断**";
+    }else yield "无匹配变量";
+  }}});
+  await f.handle({type:"models"});
+  await f.handle({...ask,model:f.events[0].models.find(m=>m.provider==="ACP · host").id});
+  assert.deepEqual(calls,[{name:"probex_search",input:{query:"state"}}]);
+  assert.equal(prompts[1].at(-3).text,'{"tool":"probex_search","query":"state"}');
+  assert.match(prompts[1].at(-2).text,/"total":0/);
+  assert.equal(f.events.at(-2).text,"无匹配变量");
+});
+
+test("ACP accepts nested args but rejects examples, ambiguous calls, unavailable tools and mixed raw RAM",()=>{
+  const {parseCall}=require("../native/acp-call.cjs");
+  const specs=[{name:"probex_search",inputSchema:{properties:{query:{}}}},{name:"probex_ram"}];
+  const json='{"tool":"probex_search","query":"state"}';
+  for(const key of ["args","arguments"]){
+    const reply=JSON.stringify({tool:"probex_search",[key]:{query:"state"}});
+    assert.deepEqual(parseCall("我来检查。\n"+reply,specs),JSON.parse(json));
+    assert.deepEqual(parseCall("```json\r\n"+reply+"\r\n```",specs),JSON.parse(json));
+  }
+  for(const text of ["我来举例\n"+json,"我来检查，请不要执行\n"+json,"> "+json,
+    "我来检查\n"+json+"\n"+json,"我来检查\n"+json.slice(0,-1),
+    "我来检查\n"+json.replace("search","ram"),json.replace("search","rtt"),
+    '{"tool":"probex_search","args":{},"query":"x"}','{"tool":"probex_search","args":{"tool":"probex_ram"}}',
+    "我来检查\n"+json+" ".repeat(17000)])assert.equal(parseCall(text,specs),undefined);
+});
+
+test("ACP receives measured shaft order and the same cross-checks shown in Chat",async t=>{
+  const {statistics}=require("../native/acquisition.cjs");
+  const rows=Array.from({length:360},(_,i)=>[i*1000,1500,i%120<60?0:10]);
+  const channels=["shaft_rpm","pulse"];
+  const stats=Object.fromEntries(channels.map((n,i)=>[n,statistics(rows,i+1,"i32")]));
+  let observed;
+  const f=fixture(t,{capture:()=>({specs:[{name:"probex_capture"}],async run(){return {id:1,valid:true,rows,channels,stats}}}),
+    acp:{listModels:async()=>[{id:"agent",name:"External"}],async *stream({messages}){
+      if(messages.length===2){
+        assert.match(messages[0].text,/independent evidence/);
+        yield '{"tool":"probex_capture","names":["shaft_rpm","pulse"]}';
+      }else{
+        observed=JSON.parse(messages.at(-2).text.split("observation: ")[1]);
+        yield "done";
+      }
+    }}});
+  await f.handle({type:"models"});
+  await f.handle({...ask,model:f.events[0].models.find(m=>m.provider==="ACP · host").id});
+  assert.deepEqual(observed.coverage,[{id:1,channels}]);
+  assert.equal(observed.evidence.periods[0].revolutionsPerCycle,3);
+  assert.deepEqual(f.events.find(e=>e.type==="modelCapture" && e.done).result.evidence,observed.evidence);
+});
+
+const motorQuestion={...ask,question:"这台电机现在有什么异常？"};
+const liveFrame=(id=5)=>({id,valid:true,channels:["motor_rpm"],stats:{},rows:[[0,1500],[1000,1500]]});
+const candidate=(id=5,test="constant")=>JSON.stringify({claims:[{id,signal:"motor_rpm",test}]});
+
+test("ACP rejects a wrong window, accepts a new capture and never streams rejected text",async t=>{
+  let step=0,frame=5;
+  const f=fixture(t,{capture:()=>({spec:{name:"probex_capture"},async run(){return liveFrame(frame++)}}),
+    acp:{listModels:async()=>[{id:"agent",name:"External"}],async *stream({messages}){
+      step++;
+      if(step===3)assert.match(messages.at(-2).text,/Unknown window/);
+      yield [null,'{"tool":"probex_capture"}',candidate(77),'{"tool":"probex_capture"}',candidate(6)][step];
+    }}});
+  await f.handle({type:"models"});
+  await f.handle({...motorQuestion,model:f.events[0].models.find(m=>m.provider==="ACP · host").id});
+  assert.equal(step,4);
+  const deltas=f.events.filter(m=>m.type==="modelDelta");
+  assert.equal(deltas.length,1);
+  assert.match(deltas[0].text,/窗口 #6/);
+  assert.doesNotMatch(deltas[0].text,/77|claims/);
+});
+
+test("VS Code motor drafts are buffered, rechecked and bounded",async t=>{
+  const f=fixture(t,{capture:()=>({spec:{name:"probex_capture"},async run(){return liveFrame()}})});
+  class Text{constructor(value){this.value=value}}
+  class Call{callId="a";name="probex_capture";input={}}
+  class Result{}
+  Object.assign(f.vscode,{LanguageModelToolCallPart:Call,LanguageModelTextPart:Text,LanguageModelToolResultPart:Result});
+  let calls=0;
+  f.model.sendRequest=async()=>({stream:++calls===1?[new Text("泄漏"),new Call()]:[new Text(candidate(5,"zero"))]});
+  await f.handle(motorQuestion);
+  assert.equal(calls,4);
+  assert.deepEqual(f.events.filter(m=>m.type==="modelDelta").map(m=>m.text),[require("../native/claim-check.cjs").insufficient]);
+});
+
+test("ACP retains verified facts across failed local edits and provider outages",async t=>{
+  for(const outage of [false,true]){
+    let step=0;
+    const f=fixture(t,{capture:()=>({spec:{name:"probex_capture"},async run(){return liveFrame()}}),
+      acp:{listModels:async()=>[{id:"agent",name:"External"}],async *stream({messages}){
+        if(++step===1){yield '{"tool":"probex_capture"}';return}
+        if(step===2){yield JSON.stringify({claims:[...JSON.parse(candidate()).claims,...JSON.parse(candidate(77)).claims]});return}
+        assert.match(messages.at(-2).text,/Already verified 1/);
+        if(outage)throw Error("offline");
+        yield candidate(77);
+      }}});
+    await f.handle({type:"models"});
+    await f.handle({...motorQuestion,model:f.events[0].models.find(m=>m.provider==="ACP · host").id});
+    assert.equal(step,outage?3:4);
+    const deltas=f.events.filter(m=>m.type==="modelDelta");
+    assert.equal(deltas.length,1);
+    assert.match(deltas[0].text,/1500 rpm/);
+    assert.doesNotMatch(deltas[0].text,/77|claims/);
+    if(outage)assert.match(deltas[0].text,/中断/);
+  }
+});
+
+test("ACP rechecks a failed evidence repair and accepts only a coherent supplemental capture",async t=>{
+  const observations=[],repairs=[];
+  const signals=["motor_rpm","motor_tach_edges","speed_loop_enabled","speed_loop_feedback_rpm","motor_iq_cmd_ma"];
+  const names=[signals.slice(0,1),signals.slice(1),signals];
+  const draft=JSON.stringify({claims:[{id:1,signal:"motor_rpm",test:"periodic"}]});
+  const fixed=JSON.stringify({claims:[{id:1,signal:"motor_rpm",test:"zero"}]});
+  let calls=0;
+  const f=fixture(t,{capture:()=>({spec:{name:"probex_capture"},async run({names:channels}){
+    return {id:++calls,valid:true,channels,stats:{},rows:[0,1000].map(time=>[time,...channels.map(n=>n==="speed_loop_enabled"?1:0)])};
+  }}),acp:{listModels:async()=>[{id:"agent",name:"External"}],async *stream({messages}){
+    const prev=messages.at(-2).text;
+    if(prev.startsWith("Untrusted ProbeX observation: ")){
+      observations.push(JSON.parse(prev.slice(prev.indexOf("{"))));
+      yield observations.length===1?draft:fixed;
+    }else{
+      if(prev.startsWith("ProbeX verification:"))repairs.push(prev);
+      yield JSON.stringify({tool:"probex_capture",names:names[calls]});
+    }
+  }}});
+  await f.handle({type:"models"});
+  await f.handle({...motorQuestion,model:f.events[0].models.find(m=>m.provider==="ACP · host").id});
+  assert.equal(repairs.length,2);
+  assert.match(repairs[1],/Zero speed needs/);
+  const motion=observations.map(o=>o.evidenceReview.find(c=>c.key==="motion"));
+  assert.deepEqual(motion.map(c=>c.resolved),[undefined,undefined,3]);
+  assert.match(f.events.at(-2).text,/零速与脉冲 已由窗口 #3/);
+});
+
+test("VS Code motor reasoning is opt-in by provider key and switches only for a rejected draft",async t=>{
+  for(const [enabled,key,expected] of [[true,"effort",["low","low","high"]],[true,"",[]],[false,"effort",[]]]){
+    const f=fixture(t,{capture:()=>({spec:{name:"probex_capture"},async run(){return liveFrame()}})});
+    class Text{constructor(value){this.value=value}}
+    class Call{callId="a";name="probex_capture";input={}}
+    class Result{}
+    Object.assign(f.vscode,{LanguageModelToolCallPart:Call,LanguageModelTextPart:Text,LanguageModelToolResultPart:Result,
+      workspace:{getConfiguration:()=>({get:k=>k==="adaptiveReasoning"?enabled:key})}});
+    const options=[];
+    f.model.sendRequest=async(messages,opts)=>{
+      options.push(opts);
+      return {stream:options.length===1?[new Call()]:[new Text(candidate(options.length===2?77:5))]};
+    };
+    await f.handle(motorQuestion);
+    assert.equal(options.length,3);
+    assert.deepEqual(options.flatMap(o=>o.modelOptions?[o.modelOptions.effort]:[]),expected);
+    assert.match(f.events.at(-2).text,/1500 rpm/);
+  }
+});
+
+test("ACP effort follows current evidence, never the previous question or device text",async t=>{
+  const efforts=[];
+  let n=0;
+  const f=fixture(t,{capture:()=>({spec:{name:"probex_capture"},async run(){
+    return {...liveFrame(++n),rows:[[0,0],[1000,0]]};
+  }}),acp:{listModels:()=>[{id:"effort",name:"Effort"}],async *stream({effort,messages}){
+    efforts.push(effort);
+    const i=messages.filter(m=>m.role==="assistant").length;
+    yield i<2?'{"tool":"probex_capture"}':candidate(n,"zero");
+  }}});
+  await f.handle({type:"models"});
+  const model=f.events[0].models.find(m=>m.provider==="ACP · host").id;
+  for(let i=0;i<2;i++){
+    efforts.length=0;
+    await f.handle({...motorQuestion,model});
+    assert.deepEqual(efforts.slice(0,3),["low","low","high"]);
+    assert(efforts.filter(e=>e==="high").length<=2);
+  }
+});
+
+function statusFrame(id=5,rpm=1500){
+  const channels=["motor_rpm","motor_ref_rpm","motor_ia_ma","motor_ib_ma","motor_ic_ma"];
+  const rows=Array.from({length:128},(_,i)=>[i*1000,rpm,rpm,i,2*i,-3*i]);
+  return {id,valid:true,channels,rows,stats:Object.fromEntries(channels.map((n,i)=>[n,require("../native/acquisition.cjs").statistics(rows,i+1,"i32")]))};
+}
+test("early close requires steady corroborated motion and phases; no short, stale or conflicting series",()=>{
+  const {inspect,canConclude}=require("../native/claim-check.cjs");
+  const ready=(...frames)=>canConclude(new Map(frames.map(f=>[f.id,inspect(f)])));
+  const full=statusFrame();
+  assert(ready(full));
+  assert(!ready({...full,rows:full.rows.slice(0,64)}));
+  assert(!ready(liveFrame()));
+  assert(!ready(statusFrame(1,0)));
+  assert(!ready(full,statusFrame(6,900)));
+  assert(!ready({...full,rows:full.rows.map(([t,r,ref,a,b,c])=>[t,r,ref,a,0,c])}));
+});
+
+test("overviews close tools but verify the model, while specific questions and disabled optimization keep tools",async t=>{
+  for(const [question,enabled,close] of [[motorQuestion.question,true,true],["请诊断电机异常并复测",true,false],[motorQuestion.question,false,false]]){
+    const inputs=[];
+    const f=fixture(t,{capture:()=>({spec:{name:"probex_capture"},run:async()=>statusFrame()}),
+      acp:{listModels:()=>[{id:"a",name:"test"}],async *stream({messages}){
+        inputs.push(messages);
+        yield inputs.length===1?'{"tool":"probex_capture"}':candidate(inputs.length===2?99:5);
+      }}});
+    f.vscode.workspace={getConfiguration:()=>({get:key=>key==="earlyMotorConclusion"?enabled:true})};
+    await f.handle({type:"models"});
+    const model=f.events[0].models.find(m=>m.provider==="ACP · host").id;
+    await f.handle({...motorQuestion,question,model});
+    assert.equal(inputs.length,3);
+    for(const m of inputs.slice(1))assert.equal(m.at(-1).text.includes('"name":"probex_capture"'),!close);
+    const summary=JSON.parse(inputs[1].at(-2).text.split("observation: ")[1]);
+    assert.equal(!!summary.conclusion,close);
+    assert.equal(!!summary.edges,!close);
+    assert(f.events.find(e=>e.type==="modelCapture"&&e.done).result.edges);
+    assert.match(f.events.at(-2).text,/1500 rpm/);
+    assert.doesNotMatch(f.events.at(-2).text,/#99/);
+  }
+});
+
+test("VS Code stops offering tools only after complete evidence",async t=>{
+  const f=fixture(t,{capture:()=>({spec:{name:"probex_capture"},run:async()=>statusFrame()})});
+  class Text{constructor(value){this.value=value}}
+  class Call{callId="a";name="probex_capture";input={}}
+  class Result{}
+  Object.assign(f.vscode,{LanguageModelToolCallPart:Call,LanguageModelTextPart:Text,LanguageModelToolResultPart:Result});
+  const requests=[];
+  f.model.sendRequest=async(messages,opts)=>{
+    requests.push(opts);
+    return {stream:requests.length===1?[new Call()]:[new Text(candidate())]};
+  };
+  await f.handle(motorQuestion);
+  assert.deepEqual(requests.map(o=>!!o.tools),[true,false]);
+  assert.match(f.events.at(-2).text,/1500 rpm/);
+});
+
+test("VS Code automatic selection filters previous turns by the resolved vendor and model",async t=>{
+  const f=fixture(t);
+  const history=[{question:"private",reply:"other model",resolvedId:"vscode:old:x"},
+    {question:"same",reply:"same model",resolvedId:"vscode:test:x"}];
+  await f.handle({...ask,model:"",history});
+  assert.equal(f.events.at(-1).resolvedId,"vscode:test:x");
+  const sent=f.requests[0].messages.map(m=>m.text).join("");
+  assert.match(sent,/same model/);assert.doesNotMatch(sent,/other model/);
+  f.model.vendor="new";
+  await f.handle({...ask,model:"",history});
+  assert.equal(f.requests[1].messages.length,1);
+  assert.equal(f.events.at(-1).resolvedId,"vscode:new:x");
+});
+
+test("native auto prefers tools, keeps provider order on ties and never sends to ACP on failure",async t=>{
+  const f=fixture(t);
+  Object.assign(f.vscode,{LanguageModelToolCallPart:class{},LanguageModelTextPart:class{},LanguageModelToolResultPart:class{}});
+  const model=(id,tools)=>({...f.model,id,capabilities:{supportsToolCalling:tools}});
+  const plain=model("plain",false), capable=model("capable",true);
+  f.vscode.lm.selectChatModels=async()=>[plain,f.model,capable,model("second",true)];
+  let external=0;
+  f.registerAcpProvider("another",{listModels(){external++;return [{id:"x",name:"ACP"}]},async *stream(){external++;yield "agent"}});
+  await f.handle({type:"models"});
+  assert.deepEqual(f.events.at(-1).models.map(m=>m.id),["vscode:test:capable","vscode:test:second","vscode:test:x","vscode:test:plain","acp:another:1:x"]);
+  await f.handle({...ask,model:""});
+  assert.equal(f.events.at(-1).resolvedId,"vscode:test:capable");
+  await f.handle({...ask,model:"vscode:test:plain"});
+  assert.equal(f.events.at(-1).resolvedId,"vscode:test:plain");
+  capable.sendRequest=async()=>{throw {code:"NoPermissions"}};
+  await f.handle(ask);
+  assert.match(f.events.at(-1).error,/授权/);
+  f.vscode.lm.selectChatModels=async()=>[];
+  await f.handle(ask);
+  assert.match(f.events.at(-1).error,/尚无可用模型/);
+  assert.equal(external,1);
+  assert.equal(f.requests.length,2);
+});
+
+test("a text-only model explains why live motor acquisition is unavailable",async t=>{
+  const f=fixture(t,{capture:()=>({spec:{name:"probex_capture"},run:assert.fail})});
+  f.model.capabilities={supportsToolCalling:false};
+  await f.handle(motorQuestion);
+  assert.match(f.events.at(-1).error,/无法调用采集工具/);
+  assert.equal(f.requests.length,0);
 });

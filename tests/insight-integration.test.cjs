@@ -414,3 +414,30 @@ test("Live SystemView follows incoming RTT events before stop without a recordin
   assert.equal(frames[1].to-frames[1].from,1_000_000);
   assert.equal(live.data.timeline,undefined);
 });
+
+test("ACP negotiates reasoning, falls back once before first text and leaves other options alone",async()=>{
+  const script=`
+    let currentValue="default";
+    const options=()=>[{type:"select",id:process.argv[1],currentValue,options:[{value:"low"},{value:"high"}]}];
+    const send=obj=>console.log(JSON.stringify({jsonrpc:"2.0",...obj}));
+    require("node:readline").createInterface({input:process.stdin}).on("line",s=>{
+      const {id,method,params}=JSON.parse(s);
+      if(method==="initialize")send({id,result:{protocolVersion:1}});
+      if(method==="session/new")send({id,result:{sessionId:"s",configOptions:options()}});
+      if(method==="session/set_config_option"){
+        currentValue=params.value;
+        send({id,result:{configOptions:options()}});
+      }
+      if(method==="session/prompt"){
+        if(currentValue==="high" && params.prompt[0].text.includes("slow"))return;
+        send({method:"session/update",params:{sessionId:"s",update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:currentValue}}}});
+        send({id,result:{stopReason:"end_turn"}});
+      }
+    });`;
+  for(const [key,text,expected] of [["reasoning_effort","fast","high"],["reasoning_effort","slow","low"],["unrelated","fast","default"]]){
+    const acp=require("../native/acp.cjs").provider([process.execPath,"-e",script,key],process.cwd(),150);
+    let received="";
+    for await(const block of acp.stream({token,effort:"high",messages:[{role:"user",text}]}))received+=block;
+    assert.equal(received,expected);
+  }
+});

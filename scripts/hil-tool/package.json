@@ -1,0 +1,1 @@
+{"name":"probex-native-test","publisher":"localtest","displayName":"ProbeX local field tester","version":"0.0.1","engines":{"vscode":"^1.98.0"},"main":"./extension.cjs","activationEvents":["onStartupFinished"]}

@@ -4,23 +4,52 @@ const {spawn}=require("node:child_process");
 const {createInterface}=require("node:readline");
 const {PassThrough}=require("node:stream");
 const path=require("node:path");
+const {text:pxText}=require("../prototype/i18n.js");
+
+function choices(option){
+  return Array.isArray(option?.options)?option.options.flatMap(o=>Array.isArray(o?.options)?o.options:[o]):[];
+}
+function modelOption(options){
+  return Array.isArray(options)&&options.find(o=>o?.type==="select" && typeof o.id==="string" &&
+    (o.category==="model" || (o.category==null && o.id==="model")));
+}
+function modelError(){return Object.assign(Error("ACP model not confirmed"),{code:"AcpModel"})}
 
 // One prompt carries the selected conversation and immutable stop. Never
 // let a process retain context after the user changes target or model.
-function provider(argv,cwd){
+function effortOption(config,effort){
+  if(!["low","high"].includes(effort)||!Array.isArray(config))return;
+  return config.find(c=>c?.type==="select" && typeof c.id==="string" &&
+    (c.category==="thought_level" || ["reasoning_effort","reasoningEffort","thought_level"].includes(c.id)) &&
+    ["low","high"].every(v=>choices(c).some(o=>o?.value===v)));
+}
+
+function provider(argv,cwd,highTimeout=30000){
+  const agent=path.basename(argv[0]);
+  let models=[];
   return {
-    listModels:()=>[{id:"default",name:path.basename(argv[0])}],
-    async *stream({messages,token}){
+    listModels:()=>[{id:"default",name:agent+" · "+pxText("代理默认")},...models],
+    async loadModels(token){
+      // Only an explicit query may open a session without a question.
+      const query={};
+      for await(const _ of this.stream({token,query})){/* No prompt. */}
+      if(token.isCancellationRequested)return;
+      models=query.models;
+      return models.length;
+    },
+    async *stream({messages,token,effort,model="default",route={},query}){
       if(token.isCancellationRequested)return;
       const child=spawn(argv[0],argv.slice(1),{cwd,windowsHide:true,stdio:["pipe","pipe","ignore"]});
       const output=new PassThrough({objectMode:true});
       const lines=createInterface({input:child.stdout});
-      let session,serial=0,done=false;
+      let session,serial=0,done=false,timer,retry=false,submitted=false;
+      const requested=model==="default"?route.id:model.slice("pick:".length);
       const waiting=new Map();
       const send=value=>child.stdin.write(JSON.stringify({jsonrpc:"2.0",...value})+"\n");
       function finish(error){
         if(done)return;
         done=true;
+        clearTimeout(timer);
         for(const p of waiting.values())p.reject(error??Error("ACP cancelled"));
         waiting.clear();
         if(error)output.destroy(error);
@@ -44,7 +73,12 @@ function provider(argv,cwd){
             else send({id,error:{code:-32601,message:"Method not supported"}});
           }else if(method==="session/update" && session && params.sessionId===session){
             const u=params.update;
-            if(u.sessionUpdate==="agent_message_chunk" && u.content.type==="text")output.write(u.content.text);
+            if(submitted && u.sessionUpdate==="config_option_update" && route.id &&
+               modelOption(u.configOptions)?.currentValue!==route.id)return finish(modelError());
+            if(submitted && u.sessionUpdate==="agent_message_chunk" && u.content.type==="text" && u.content.text){
+              clearTimeout(timer);
+              output.write(u.content.text);
+            }
           }else if(waiting.has(id)){
             const p=waiting.get(id);
             waiting.delete(id);
@@ -60,12 +94,59 @@ function provider(argv,cwd){
       async function run(){
         const init=await rpc("initialize",{protocolVersion:1,clientCapabilities:{},clientInfo:{name:"probex",version:require("../package.json").version}});
         if(init.protocolVersion!==1)throw Error("ACP version");
-        session=(await rpc("session/new",{cwd,mcpServers:[]})).sessionId;
+        const created=await rpc("session/new",{cwd,mcpServers:[]});
+        session=created.sessionId;
         if(!session)throw Error("ACP session");
-        const prompt=messages.map(m=>({type:"text",text:m.role+"\n"+m.text+"\n"}));
+        let options=created.configOptions;
+        const selector=modelOption(options);
+        const ids=new Map();
+        for(const o of choices(selector)){
+          if(typeof o?.value!=="string" || !o.value || o.value.length>256 || /[\x00-\x1f]/.test(o.value))continue;
+          ids.set(o.value,typeof o.name==="string"&&o.name.trim()?o.name.slice(0,160):o.value);
+        }
+        if(query){
+          query.models=Array.from(ids,([value,name])=>({id:"pick:"+value,name}));
+          return finish();
+        }
+        if(requested && selector?.currentValue!==requested){
+          if(!ids.has(requested))throw modelError();
+          const changed=await rpc("session/set_config_option",{sessionId:session,configId:selector.id,value:requested})
+            .catch(()=>{throw modelError()});
+          options=changed?.configOptions;
+          if(modelOption(options)?.currentValue!==requested)throw modelError();
+        }
+        const expected=requested??selector?.currentValue;
+        const option=effortOption(options,effort);
+        let configured=option?.currentValue;
+        if(option && configured!==effort){
+          try{
+            const changed=await rpc("session/set_config_option",{sessionId:session,configId:option.id,value:effort});
+            options=changed?.configOptions;
+            configured=options?.find(o=>o.id===option.id)?.currentValue;
+          }catch{/* An unsupported optional setting must not block a prompt. */}
+        }
+        if(done)return;
+        const selected=modelOption(options)?.currentValue;
+        if(expected && selected!==expected)throw modelError();
+        if(typeof selected==="string" && selected && selected.length<=256){
+          route.id=selected;
+          route.name=ids.get(selected)??selected;
+        }
+        clearTimeout(timer);
+        // Only retry before the first response chunk, on a confirmed high
+        // setting. Never replay a tool action or a partial reply.
+        if(effort==="high" && configured==="high")timer=setTimeout(()=>{
+          retry=true;
+          send({method:"session/cancel",params:{sessionId:session}});
+          finish();
+        },highTimeout);
+        const history=route.id?route.history?.(route.id)??[]:[];
+        const prompt=[...history,...messages].map(m=>({type:"text",text:m.role+"\n"+m.text+"\n"}));
+        submitted=true;
         await rpc("session/prompt",{sessionId:session,prompt});
         finish();
       }
+      timer=setTimeout(()=>finish(Error("ACP setup timeout")),query?10000:30000);
       run().catch(finish);
       try{yield* output}
       finally{
@@ -79,6 +160,8 @@ function provider(argv,cwd){
           child.once("close",()=>clearTimeout(timer));
         }
       }
+      if(retry && !token.isCancellationRequested)
+        yield* this.stream({messages,token,effort:"low",model,route});
     }
   };
 }

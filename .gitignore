@@ -10,8 +10,15 @@ __pycache__/
 # HIL / hardware verification scripts and test firmware sources
 /scripts/hil-*.cjs
 !/scripts/hil-fixture.cjs
-/scripts/hil-tool/
-/scripts/lm-fixture/
+!/scripts/hil-chat.cjs
+!/scripts/hil-models.cjs
+/scripts/hil-tool/*
+!/scripts/hil-tool/extension.cjs
+!/scripts/hil-tool/package.json
+/scripts/lm-fixture/*
+!/scripts/lm-fixture/extension.cjs
+!/scripts/lm-fixture/package.json
+!/scripts/lm-fixture/stdio.cjs
 /scripts/mixed-hil/
 /scripts/monitor-ram/
 /scripts/cortex-ram/

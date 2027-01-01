@@ -1,0 +1,15 @@
+{
+  "name": "probex-lm-fixture",
+  "publisher": "localtest",
+  "displayName": "ProbeX 本地接口测试",
+  "description": "仅验证 VS Code 模型路由和流式响应，无模型推理。",
+  "version": "0.0.1",
+  "engines": { "vscode": "^1.104.0" },
+  "main": "./extension.cjs",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "languageModelChatProviders": [
+      { "vendor": "probex-hil", "displayName": "ProbeX 本地接口测试" }
+    ]
+  }
+}

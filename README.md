@@ -13,7 +13,7 @@
 
 **0.1.3** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
 
-> [User Guide](docs/USER_GUIDE.md) · [Marketplace Overview](MARKETPLACE.md) · [Changelog](CHANGELOG.md) · [Target Support & Portability](docs/portability/README.md) · [ACP Integration](docs/acp.md)
+> [User Guide](docs/USER_GUIDE.md) · [Marketplace Overview](MARKETPLACE.md) · [Changelog](CHANGELOG.md) · [Target Support & Portability](docs/portability/README.md) · [ACP Integration](docs/acp.md) · [Main Chat hardware validation (中文)](docs/validation/main-chat/README.md)
 
 ![Source, disassembly, registers and memory at one stop](docs/marketplace/breakpoint.png)
 

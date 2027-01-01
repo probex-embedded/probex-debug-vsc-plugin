@@ -69,16 +69,32 @@ function chatContext(adapter,focus) {
   return result;
 }
 
-function registerChat(vscode,context,read) {
+function registerChat(vscode,context,read,bind,report) {
   if(!vscode.lm?.registerTool) return false;
   context.subscriptions.push(vscode.lm.registerTool(name,{
     prepareInvocation() {
       return {invocationMessage:pxText("读取 ProbeX 当前调试现场")};
     },
     invoke(_options,token) {
-      if (token.isCancellationRequested) return;
+      if (token.isCancellationRequested || vscode.workspace?.isTrusted===false) return;
       const value=read();
       return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(JSON.stringify(value))]);
+    }
+  }));
+  if(!bind)return true;
+  const observe=require("./live-evidence.cjs").liveEvidence(bind);
+  context.subscriptions.push(vscode.lm.registerTool("probex_live",{
+    async invoke({input},token){
+      if(token.isCancellationRequested || !vscode.workspace.isTrusted)return;
+      let value;
+      try{value=await observe(input,token)}
+      catch(e){value={fresh:false,error:String(e.message).slice(0,240),attempts:e.attempts}}
+      if(token.isCancellationRequested || !vscode.workspace.isTrusted)return;
+      report?.(input,value);
+      // Keep the detailed audit in the output channel. The host receives just
+      // one version of the answer, without the extended calculation log.
+      const {details,...response}=value;
+      return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(JSON.stringify(response))]);
     }
   }));
   return true;

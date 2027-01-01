@@ -126,6 +126,22 @@ if (px) context.subscriptions.push(px.registerProjectProvider({
 - **RTOS**　固件通过 RTT 输出 SystemView 事件时，打开时间线 → 实时采集，默认滚动显示最近 1 秒，无需保存文件。冻结视窗后可拖动 A/B 游标分析任务和中断。需要回放时选择录制。With SystemView over RTT, select Timeline → Live capture for a rolling one-second view without saving a file. Freeze the view to measure an interval with A/B cursors. Choose Record for replay.
 - **AI**　可选用 VS Code 模型或 ACP 智能体分析选定的停机现场或时间区间。Review the selected stop or interval before sharing with a VS Code model or ACP agent. Offline debugging needs no AI account.
 
+点调试记录输入框下方的模型名选择提供方。**VS Code · 自动** 优先使用支持工具调用的原生模型。也可在 VS Code 主 Chat 中用 `#probeXLive` 让当前模型测量并逐条校验波形结论，在 **输出 → ProbeX Live** 核对报告。用 `#probeX` 读取缓存。使用 stdio 代理时，点 **查询 ACP 模型** 可选择代理报告的具体模型。回答上方显示本轮模型，悬停查看 ID。详见[模型选择](acp.md)。
+
+在受信任的工作区，连接硬件并加载匹配的 ELF，在 ProbeX Chat 选择支持工具调用的 VS Code 模型或 ACP 代理。例如「查找电流反馈与给定值，读取并采样比较，必要时调整采样率再测」。无需预选通道。模型可搜索 RAM 变量、读取变量或最多 128 字节 RAM、只读预览 RTT、选择最多 8 个通道、采集并按窗口编号分段查看原始读数。每轮最多调用 8 次。数据会发给所选模型，请留意敏感信息。仅附加时不会自动验证 ELF 是否匹配。
+
+遇到时序超限时，Chat 会保留通道及点数，按支持的频率逐档降低采样率，含首次最多尝试四档，每窗不超过一秒。取消、调试状态变化或通信中断会停止重试。工具结果中的 attempts 列出重试过程。模型可根据证据自主更换变量复测，实际操作取决于模型。
+
+Chat 会把同一波形窗口的核对数据放在工具结果的 evidence 中。频率来自相邻上升沿间隔，observedIntervals 表示实际覆盖的完整间隔数。两电平信号还会列出完整平台的持续时间范围。若窗口中只有一个可用的 RPM 候选量，且转速没有过零，则按其均值的绝对值除以 60 得到候选机械转频。cyclesPerRevolution 表示每转的信号周期数，revolutionsPerCycle 表示每个信号周期的转数。核对时先确认该变量代表实际轴速。短窗、变化的转速或不规则波形会影响估计，倍数关系本身不能定位故障原因。
+
+同一窗口中若存在同前缀、同单位的三相电流变量（如 ia_ma、ib_ma、ic_ma），phaseSums 给出逐行电流和的范围、均值、标准差及恒定通道。读数可能存在采集时差或来自同一计算链，不能据此断言传感器或绕组损坏。
+
+展开回答上方的工具记录，可核对调用参数、实测摘要和失败原因。点击“窗口 #”可回看对应波形。换过通道后，原通道波形会单独打开。最近 32 个窗口以外的原始数据可能已过期，工具摘要仍保留在当前会话。
+
+采样会更新空闲示波器的通道。已有采集期间可以搜索变量和查看历史数据，其他观测需等待采集结束。暂停时可以读取变量，不能发起波形采样。Chat 不会恢复目标、写内存或移动 RTT 读指针。本地快照模式不调用工具。
+
+With a matching ELF in a trusted hardware session, ask a tool-capable VS Code model or ACP agent in ProbeX Chat to find and measure variables. Up to eight calls per turn can search symbols, read variables or RAM, preview RTT, configure the idle scope, capture and revisit sample rows. Expand a tool entry to inspect its arguments and results. Select a window number to revisit the waveform while retained. Results go to the selected provider. Chat never resumes a paused target.
+
 ## 排查与限制
 
 | 现象 | 检查事项 |
@@ -157,3 +173,64 @@ If discovery fails, check the probe connection, WinUSB on Windows or device perm
 - **Connection** — Choose a probe and a device or board. Select a supported clock and interface that match the wiring. Cortex-M supports SWD/JTAG and RISC-V supports JTAG/cJTAG where available.
 - **Peripherals** — Expand a register in Run and Debug for original SVD text and bitfields. Browsing descriptions does not read hardware.
 - **Timeline** — Live capture keeps up to 65,536 recent events. CSV exports retained events. Reading pauses at breakpoints and resumes on Continue. Choose Record from the start for a full session.
+
+### 切换工况后的诊断
+
+在 Chat 的波形工具结果中，evidence.motion 列出转速是否全窗为零。若同窗存在同前缀的 prior_rpm、transition_ms、tach_edges，还会分别显示切换前转速、距切换的时间范围和脉冲计数是否变化。计数未变化也可能是窗口太短，不能单独确认停转。
+
+三相电流的 phaseSums 会区分始终为零、恒定非零和有变化的通道。匹配到同窗电流指令时，还会计算指令峰峰值和指令与反馈的均方根差。核查静止时的单相异常，应先确认存在足以观察响应的指令变化，再结合其他相和电流和判断，注意传感器卡零、通道不同步和第三相由另两相计算等情况。插件不向电机施加激励。
+
+### 基尔霍夫电流反推与电角度核对
+
+对同一窗口、同一设备前缀和单位的三相电流，插件逐行计算每一相的预期值。例如 B 相预期值为 −(A+C)。工具结果 evidence.phaseSums[].kcl 列出反推范围、均值、实测均值及与指令的均方根差。反号统计只比较两侧均非零的读数，分母为零时不能判断方向是否一致。零附近的噪声、跨通道时差、极性约定和共模电流都会影响结果。只有三线制且另外两路测量可信时，反推才有物理意义。
+
+evidence.angles 统计同一窗口内电角度（毫度）按整圈取模后的变化次数，并核对递增测速计数。若电角度恒定而测速计数至少两次递增，则提示疑似遥测停更或同步采样混叠。计数回退或复位的窗口不作此判断。没有同窗角度样本时，零转速和脉冲变化只能提示速度与位置的一致性尚未验证。相同频率的采样可能总落在相同角度，应结合其他时间基准或另一采样率验证。
+
+### Chat 诊断的证据范围
+
+每次提问独立记录成功采集的窗口编号和通道。工具结果中的 coverage 只覆盖本次提问的有效波形，单点读取、失败调用和历史窗口均不计入。回答应注明窗口编号，不能把一次读数扩展为全程状态。模型仍可能误引窗口，复核时请打开对应波形。
+
+电机示例的 evidence.causal 在同一窗口内区分负载未采、恒定、变化及伴随响应变化。要区分阶跃与连续扰动，还应查看平台、跳变时刻和响应先后。速度环使能与实际输入输出分开记录，仅有零误差、恒流或饱和不能判定控制模式。使能和输入输出同时存在也不能证明环路动态性能正常。该检查识别示例的遥测字段，其他命名的工程需要按项目语义核对。
+
+### 电机实时诊断的最终校验
+
+在提供波形采集工具的调试会话中，以“电机”或英文单词 motor 提出实时分析或故障类问题，或实际采到 motor_rpm、motor_ia_ma 时，支持工具的 VS Code 模型和 ACP 路径启用结构化回答。模型选择窗口、信号与判断类型。插件根据本次提问成功采集的原始行核对恒定、全零、变化、周期、两级阶跃、同单位逐点比较或范围。单点读数和旧会话不能证明整窗行为。数值、时长、单位和有限的诊断说明由插件填入，模型自由文本不能作为这条路径的最终证据。
+
+每个有效窗口返回后重新检查周期性转速波动与扰动输入、静止下的控制使能及输入输出、全零相与变化指令等证据缺口。插件会把失败原因送回模型，最多两次修正，允许在原有八次调用外追加最多四次工具调用。若仍缺少因果证据，修正稿可以保留通过校验的观察并标记证据不足。插件按条保留已核实的观察，后续候选仅需追加或修正有问题的项目。重试耗尽时排除错误项目，修正请求中断时保留此前已核实的结果。如果没有一条通过，显示证据不足。校验不保证模型选择了全部重要信号，也不能证明某个物理部件损坏。
+
+电机专用说明使用示例固件的信号语义。电流通路和偏置判断假设三线制、另外两相可靠。KCL 定位沿用相对误差启发式，反推相对指令的 RMS 误差小于实测偏离指令的五分之一才支持跟踪，偏置还要求三相和标准差小于均值偏差的五分之一。这些比例不代表器件规格。其他工程的变量仍可自由搜索、读取和采集，无法识别的物理语义不会自动推断。
+
+
+### 同窗比较与容差
+
+被比较的两个信号须来自本轮同一窗口且单位相同，第二个信号为参考。对同一行做差，不平移、不插值。采样时间偏差可能影响结果。阈值是插件诊断参考值，不能代替电机或传感器规格。
+
+|判断|条件|
+|---|---|
+|equal / different|所有点完全相等 / 至少有一个点不同|
+|rms|只报告误差均方根、最大绝对误差及容差状态|
+|within|最大绝对误差不超过参考绝对峰值的 5%|
+|tracking|参考有变化，误差 RMS 不超过参考去均值后 RMS 的 5%，且最大绝对误差不超过该交流 RMS 的 10%|
+
+阈值按原始精度比较，再对显示结果取舍。恒定参考可以比较容差，不能证明动态跟踪。模型不能指定或放宽阈值。电机电流指令和实测同窗时还会自动核对差异。
+
+
+### 定向补采与复核
+
+每轮重新建立证据记录。采集结果中的 evidenceReview 记录触发窗口 opened、需要同窗核实的通道 requiredTogether、最新窗口缺失的通道 absentInLatest 或提供有效证据的窗口 resolved。缺失列表为空也可能仍有缺口，例如指令没有变化。只有成功采集的有效波形可消除缺口。点读、搜索、失败请求和不同窗口的通道并集都不能替代同窗核验。模型根据实际缺口自行选择后续采样，不执行主动硬件试验。
+
+在电机示例中发现任一相全零时，核对同窗三相实测和三相变化指令。若有静止迹象，还要求该窗同时具有零速和不变的测速计数。电流通路缺相需要 KCL 反推接近零，且另两相中至少一相偏离自身指令。反馈卡零需要反推值和另两相均能跟随指令。两种结果互相矛盾、指令不变、观测不足时不确定归因。检查假设三线制且观测独立，基于另两相重构的第三相不满足独立性。控制使能、内部速度反馈和电流指令需在同一窗口核对，不能单凭使能标志判断动态性能。
+
+即使短窗内还算不出周期，只要转速峰峰值大于本窗绝对峰值的 5%，也会触发负载与转速同窗核对。这是补采条件，不是故障阈值。负载和转速同时变化时，分别核对完整周期间隔，不能凭单次跳变推断频率。
+
+### Chat 采样参数和推理档位
+
+Chat 的 rate 表示期望频率（正整数 Hz）。采集前按当前通道和时钟筛选可在一秒内保留全部点数的频率，再按与期望值的绝对差选择最近一档，等距时取较高档。省略时优先接近 10 kHz。示例中请求 1024 Hz、1024 点，若设备只有 1000 Hz 和 2000 Hz 可选，就会用 2000 Hz 采集 1024 点。窗口变短可能影响低频诊断，应检查实际时间跨度。原始请求、adjustment 调整和实测结果在 Chat 中可展开查看。手动示波器设置仍按精确频率校验。找不到合规档位时返回错误，不拆分通道或删点。
+
+在用户设置中使用 `probex.adaptiveReasoning` 控制电机诊断自适应推理。兼容的 ACP 提供方可自动协商，VS Code 模型按提供方配置 `probex.vscodeReasoningOption`。详见 [ACP 与推理档位](acp.md)。
+
+### 电机概况诊断的提前收敛
+
+`probex.earlyMotorConclusion` 在用户设置中默认启用。对于简短的电机概况提问，插件会在每个有效窗口后判断是否足以停止采样。已触发的交叉验证必须完成，必须有转速及同窗三相电流记录，每个参与窗口至少 64 点且覆盖 100 ms。停转、速度冲突、显著波动和电流残差需要相应证据。该时间门槛只用于是否关闭工具，不能证明低频故障不存在。不同运行状态、矛盾证据或短窗口会保留继续采集的机会。
+
+满足条件后，插件关闭本题采集工具，让同一个模型选取一至三条关键判断。候选仍逐条复核。查验失败时只修正判断，不重复采集已经完备的数据。主动要求复测、指定变量或附带引用时保留普通工具流程。可关闭此设置恢复完整观测摘要。Chat 详情始终保留原始调用、边沿摘要和实际参数。插件不会复用上一题的窗口。

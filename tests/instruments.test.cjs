@@ -584,3 +584,219 @@ test("RTT 缺口跨轮询保留单组窗口、独立原点和采样顺序",()=>{
   assert.equal(window.received,4);
   assert.throws(()=>read([90,260],0,[1,1],[[1,"220"]],"100","220",true),/deadline/);
 });
+
+test("Chat serializes a fresh MCP window on the active adapter without resuming or replacing a scope",async()=>{
+  const {bindCapture}=require("../native/chat-capture.cjs");
+  const calls=[];
+  const a=fixture(async(method,args)=>{calls.push({method,args});return raw()},{samples:ramSignals});
+  let queued=0;
+  a.enqueue=fn=>{queued++;return fn()};
+  let current=a;
+  await assert.rejects(bindCapture(()=>current).run(options,{}),/Unavailable/);
+  a.session.phase="running";
+  const tool=bindCapture(()=>current);
+  const frame=await tool.run(options,{});
+  assert.equal(queued,2);
+  assert.equal(calls[0].method,"periodic_dump");
+  assert.equal(calls[0].args.period_us,100);
+  assert.equal(frame,a.live.data.capture);
+  assert.equal(frame.stats.ram_gate.frequency_hz,1250);
+  await assert.rejects(tool.run(options,{isCancellationRequested:true}));
+  await assert.rejects(tool.run({...options,count:99},{}));
+  await a.live.handle({type:"sample",generation:7,...options,continuous:true});
+  await assert.rejects(tool.run(options,{}),/busy/);
+  assert.equal(a.live.data.stream,true);
+  current=null;
+  await assert.rejects(tool.run(options,{}),/Session changed/);
+  assert.equal(calls.length,1);
+});
+
+test("Chat discovers ELF signals without preselection, changes channels and revisits a raw window",async()=>{
+  const {bindCapture}=require("../native/chat-capture.cjs");
+  const a=fixture(async(name,args)=>{
+    assert.equal(name,"periodic_dump");
+    return args.regions[0].length===4?raw(i=>[[i]]):raw();
+  },{samples:[]});
+  a.session.phase="attached";
+  a.enqueue=fn=>fn();
+  const tool=bindCapture(()=>a);
+  const run=(name,input)=>tool.run(input,{},"probex_"+name);
+  const found=await run("search",{query:"TRIANGLE"});
+  assert.equal(found.variables[0].name,"ram_triangle");
+  const watch=a.live.data.watch;
+  a.board.captureWindows=async regions=>regions.map(r=>({address:r.start,data:Buffer.alloc(r.end-r.start,0)}));
+  const read=await run("read",{names:ramSignals});
+  assert.equal(read.rows[0].value,0);
+  assert.equal(a.live.data.watch,watch);
+  await assert.rejects(run("ram",{address:0xffffffff,length:4}));
+  await assert.rejects(run("capture",{names:["missing"]}));
+  assert.deepEqual(a.live.data.sampleVariables,[]);
+  const first=await run("capture",{names:ramSignals,...options});
+  const second=await run("capture",{names:[ramSignals[0]],...options});
+  assert.equal(second.columns.length,2);
+  assert.deepEqual((await run("rows",{id:first.id,offset:60})).rows,first.rows.slice(60));
+  assert.equal(a.session.phase,"attached");
+  a.session.stop++;
+  await assert.rejects(run("search",{}),/Session changed/);
+});
+
+test("Chat discards in-flight captures after cancellation, session switch or USB loss",async()=>{
+  const {bindCapture}=require("../native/chat-capture.cjs");
+  for(const reason of ["cancel","switch","disconnect","timeout"]){
+    let finish,started;
+    const entered=new Promise(resolve=>started=resolve);
+    const adapter=fixture(()=>new Promise((resolve,reject)=>{
+      finish=()=>reason==="timeout"?reject(Error("MCP timeout")):resolve(raw());
+      started();
+    }),{samples:ramSignals});
+    adapter.session.phase="running";
+    adapter.enqueue=fn=>fn();
+    let current=adapter;
+    const token={},tool=bindCapture(()=>current);
+    const job=tool.run(options,token);
+    await entered;
+    if(reason==="cancel")token.isCancellationRequested=true;
+    if(reason==="switch")current={};
+    if(reason==="disconnect")adapter.ready=false;
+    finish();
+    await assert.rejects(job,/Session changed|interrupted|timeout/);
+    assert.equal(adapter.live.data.capture,null);
+    assert.equal(adapter.live.data.busy,false);
+    assert.equal(adapter.live.data.protocol.samples,0);
+    assert.equal(adapter.live.window,null);
+    current=adapter;
+    adapter.ready=true;
+    adapter.board.client.call=async()=>raw();
+    assert.equal((await bindCapture(()=>current).run(options,{})).id,1);
+  }
+});
+
+test("Chat retains bounded history through 256 consecutive measurements",async()=>{
+  const {bindCapture}=require("../native/chat-capture.cjs");
+  const adapter=fixture(async()=>raw(),{samples:ramSignals});
+  adapter.session.phase="running";
+  adapter.enqueue=fn=>fn();
+  for(let i=1;i<=256;i++){
+    const tool=bindCapture(()=>adapter);
+    assert.equal((await tool.run(options,{})).id,i);
+    assert.equal(adapter.live.data.busy,false);
+  }
+  assert.equal(adapter.live.recent.length,32);
+  assert.equal(adapter.live.data.protocol.samples,256*64);
+  const tool=bindCapture(()=>adapter);
+  await assert.rejects(tool.run({id:224},{},"probex_rows"),/unavailable/);
+  assert.equal((await tool.run({id:225},{},"probex_rows")).rows.length,32);
+});
+
+test("Chat backs off a late single shot on the same adapter and publishes only the fresh window",async()=>{
+  const {bindCapture}=require("../native/chat-capture.cjs");
+  const calls=[];
+  const a=fixture(async(method,args)=>{
+    assert.equal(method,"periodic_dump");
+    calls.push(args);
+    if(calls.length===1)throw Error("invalid or late RISC-V capture frame at sample 1");
+    const result=raw();
+    result.achieved_hz=1e6/args.period_us;
+    for(const row of result.samples){
+      row.t_us=row.index*args.period_us;
+      row.cycles=77+row.t_us*360;
+    }
+    return result;
+  },{samples:ramSignals});
+  a.session.phase="running";
+  a.enqueue=fn=>fn();
+  const frame=await bindCapture(()=>a).run(options,{});
+  assert.equal(calls.length,2);
+  assert(calls[1].period_us>calls[0].period_us);
+  assert.deepEqual(calls[1].regions,calls[0].regions);
+  assert.equal(frame.count,options.count);
+  assert.equal(frame.hz,1e6/calls[1].period_us);
+  assert.deepEqual(frame.attempts.map(v=>[v.rate,v.ok]),[[options.rate,false],[frame.rate,true]]);
+  assert.equal(a.live.data.protocol.captures,1);
+  assert.equal(a.live.data.protocol.lateFrames,1);
+  assert.equal(a.live.data.busy,false);
+});
+
+test("Chat bounds timing retries and stops immediately on transport failure or cancellation",async()=>{
+  const {bindCapture}=require("../native/chat-capture.cjs");
+  for(const reason of ["deadline","transport","cancel"]){
+    const calls=[],token={};
+    const a=fixture(async(method,args)=>{
+      calls.push(args.period_us);
+      if(reason==="cancel")token.isCancellationRequested=true;
+      throw Error(reason==="transport"?"USB disconnected":"invalid or late RISC-V capture frame at sample 1");
+    },{samples:ramSignals});
+    a.session.phase="running";
+    a.enqueue=fn=>fn();
+    await assert.rejects(bindCapture(()=>a).run(options,token),e=>{
+      if(reason==="deadline")assert.equal(e.attempts.length,4);
+      return true;
+    });
+    assert.equal(calls.length,reason==="deadline"?4:1);
+    assert(calls.every((n,i)=>!i || n>calls[i-1]));
+    assert.equal(a.live.data.protocol.captures,0);
+    assert.equal(a.live.data.busy,false);
+  }
+});
+
+test("Chat point reads use watch capacity without expanding synchronous capture capacity",async()=>{
+  const {bindCapture}=require("../native/chat-capture.cjs");
+  const a=fixture(assert.fail,{samples:ramSignals});
+  a.session.phase="running";
+  a.enqueue=fn=>fn();
+  const info=a.target.image.bindingInfo;
+  const base=a.target.sampleVariables[0];
+  const names=Array.from({length:32},(_,i)=>"word_"+i);
+  a.target={...a.target,image:{...a.target.image,bindingInfo:{...info,resolve:name=>names.includes(name)?{...base,name}:undefined}}};
+  a.board.target=a.target;
+  a.live=new Instruments(a);
+  let count=0;
+  a.board.captureWindows=async ranges=>{
+    count++;
+    return ranges.map(r=>({address:r.start,data:Buffer.alloc(r.end-r.start)}));
+  };
+  const tool=bindCapture(()=>a);
+  const rates=Object.fromEntries(tool.specs.map(s=>[s.name,s.inputSchema.properties.names?.maxItems]));
+  assert.equal(rates.probex_read,32);
+  assert.equal(rates.probex_capture,8);
+  const result=await tool.run({names},{},"probex_read");
+  assert.equal(result.rows.length,32);
+  assert.deepEqual(result.rates,[]);
+  await assert.rejects(tool.run({names:names.slice(0,9)},{},"probex_capture"),/1–8/);
+  await assert.rejects(tool.run({names:[...names,"extra"]},{},"probex_read"),/1–32/);
+  assert.equal(count,1);
+});
+
+test("Chat plans the nine rejected model requests without changing count or channels",()=>{
+  const {planCapture}=require("../native/chat-capture.cjs");
+  const plan={rates:[100,500,1000,2000,4000,5000,10000,20000]};
+  for(const [rate,count,hz] of [[256,256,500],[1024,1024,2000],[1000,1024,2000],[2500,1024,2000],[512,512,1000]]){
+    const p=planCapture({rate,count},plan,ramSignals);
+    assert.equal(p.rate,hz);
+    assert.equal(p.count,count);
+    assert.equal(p.adjustment.requestedHz,rate);
+    assert.equal(p.adjustment.plannedHz,hz);
+    assert.throws(()=>requestWindow({rate,count},plan,ramSignals));
+  }
+  assert.equal(planCapture({},plan).rate,10000);
+  assert.equal(planCapture({rate:500,count:256},plan).adjustment,undefined);
+  for(const rate of [0,-1,null,"1000",Infinity,1.1])assert.throws(()=>planCapture({rate},plan));
+  assert.throws(()=>planCapture({count:1024},{rates:[500,1000]}));
+});
+
+test("Chat returns an auditable rate adjustment and rejects unknown fields before I/O",async()=>{
+  let calls=0;
+  const a=fixture(async(method,args)=>{
+    calls++;
+    assert.equal(args.period_us,100);
+    return raw();
+  },{samples:ramSignals});
+  a.session.phase="running";
+  a.enqueue=fn=>fn();
+  const tool=require("../native/chat-capture.cjs").bindCapture(()=>a);
+  await assert.rejects(tool.run({freq:1000},{}),/parameters/);
+  const frame=await tool.run({rate:9999,count:64},{});
+  assert.equal(frame.hz,10000);
+  assert.equal(frame.adjustment.requestedHz,9999);
+  assert.equal(calls,1);
+});

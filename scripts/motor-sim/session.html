@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ProbeX Debug · 电机盲测记录</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10151c;color:#e7eef6;font:15px/1.6 system-ui,sans-serif}
+main{max-width:1600px;margin:auto;padding:22px 3vw}header,nav,.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+h1{font-size:22px;margin:0}small,footer,#info{color:#a2b6ca;font-size:13px}#info{overflow-wrap:anywhere}
+nav{margin:14px 0 10px}button,select{font:inherit;border:1px solid #3a4757;color:#e5eef7;border-radius:6px;background:#202935;padding:6px 12px;cursor:pointer}
+button:hover{border-color:#5addc5}button[aria-pressed=true]{color:#082d27;background:#71e1c9;border-color:#71e1c9}
+#play{margin-left:auto}#stamp{color:#71e1c9}#answer{white-space:pre-wrap;margin:10px 0 14px;max-height:29vh;overflow:auto;overflow-wrap:anywhere}
+img{display:block;width:100%;border-radius:7px;cursor:zoom-in;border:1px solid #384654}img:fullscreen{object-fit:contain;cursor:zoom-out}
+details{margin:10px 0}summary{cursor:pointer;color:#81bdff}pre{background:#19222c;padding:14px;max-height:50vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.55 monospace}
+canvas{width:100%;height:216px}footer{margin-top:16px;border-top:1px solid #34404d;padding-top:12px}
+#decisions{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px}
+#decisions article{flex:1 1 245px;padding:12px 16px;background:#192430;border-top:3px solid #71e1c9;border-radius:5px}
+#decisions .reject{border-color:#ffb176}
+#decisions strong{color:#71e1c9}
+#decisions .reject strong{color:#ffb176}
+#decisions small{display:block;margin-top:6px}
+#claims{white-space:pre-wrap;overflow-wrap:anywhere}
+#trail{background:#132231;border:1px solid #2e4559;padding:14px 18px;margin-top:14px;border-radius:10px;overflow-x:auto}
+#trail table{width:100%;border-collapse:collapse;font-size:14px;margin:8px 0}
+#trail td,#trail th{text-align:left;border-bottom:1px solid #2e4559;padding:6px;white-space:nowrap}
+#trail .done{color:#78e0c7}#trail .open{color:#ffbc85}#trail .muted{color:#869cac}
+#trail small{display:block;overflow-wrap:anywhere}
+</style>
+<main>
+<header><h1>ProbeX Debug · 六轮电机盲测</h1><small>HPM6E80 · ProbeX Lite · VS Code / ACP</small></header>
+<div id="info"></div>
+<details id="regression" hidden><summary>独立回归 · 上次堵转回答中的搜索请求如何执行</summary>
+<small>离线重放上次回答，按每段 13 个字符送入控制器。用历史 ELF 变量表执行查询，无真机连接，不计入以下六轮。</small>
+<pre id="regressionText"></pre></details><nav></nav>
+<small>按钮显示测试端注入的工况。下方保留当轮 Chat 实际显示内容。通过校验只代表所列判断有数据支持，不保证识别全部故障。</small>
+<div id="stamp"></div><div id="retry"></div><div id="efforts"></div><details><summary>模型自主选择的工具与变量</summary><pre id="steps"></pre></details><section id="trail"></section><section id="review"><h3 id="verdict"></h3><div id="decisions"></div><details><summary>查看模型候选、校验理由和补采过程</summary><pre id="claims"></pre></details></section><div id="answer"></div>
+<details id="waves"><summary>按时间查看原始采样点</summary>
+<div class="bar"><select id="win" aria-label="采样窗口"></select><select id="signal" aria-label="通道"></select><button id="csv">导出 CSV</button></div>
+<canvas></canvas></details>
+<details><summary>模型实际收到的输入和返回的工具请求</summary><pre id="requests"></pre></details>
+<details><summary>插件工具参数和结果</summary><pre id="measures"></pre></details>
+<img alt="本轮 VS Code 实机截图">
+<footer>板上运行的是合成信号模型，没有连接电机。报告仅回放同一调试会话的记录。截图中的示波器底栏显示当前窗口实测参数，上方控件是下一次手动采集设置。未采波形时显示 RTT 面板，RTT 控制记录未发给模型。点击截图全屏查看，方向键切换。</footer>
+</main>
+<script>
+const {meta,cases}=/*RUN_DATA*/;
+const $=s=>document.querySelector(s),pic=$('img'),w=$('#win'),signal=$('#signal');
+$('#info').textContent=meta.models.join(' · ')+'　会话 '+meta.sessionId+'　问题「'+meta.question+'」';
+if(meta.replay){
+ const r=meta.replay;
+ $('#regression').hidden=false;
+ $('#regressionText').textContent=['1　上一轮模型原文',r.reply,'2　控制器识别并执行的请求',r.request.text,
+   '3　插件完成记录（'+r.completed.length+' 次）',JSON.stringify(r.completed,null,2),'4　下一次请求中的观测',r.feedback.text].join('\n\n');
+}
+let index=0,timer;
+const buttons=cases.map((c,k)=>{const b=document.createElement('button');b.textContent=(k+1)+'　'+c.expected;b.onclick=()=>{stop();show(k)};$('nav').append(b);return b});
+const play=document.createElement('button');play.id='play';$('nav').append(play);
+const active=()=>cases[index].windows[+w.value];
+function plot(){
+ const f=active();if(!f||!$('#waves').open)return;
+ const c=$('canvas'),width=c.width=c.clientWidth*2,height=c.height=432,ctx=c.getContext('2d');ctx.scale(2,2);
+ const data=f.rows.map(row=>row[+signal.value]),lo=Math.min(...data),hi=Math.max(...data),span=hi-lo,end=f.rows.at(-1)[0];
+ const right=width/2-12;ctx.font='12px monospace';ctx.fillStyle='#a2b6ca';ctx.strokeStyle='#314254';
+ for(let j=0;j<=4;j++){const y=20+j*41;ctx.beginPath();ctx.moveTo(82,y);ctx.lineTo(right,y);ctx.stroke();if(span || j===2)ctx.fillText((hi-span*j/4).toFixed(1),4,y+4)}
+ ctx.fillText('0 ms',82,207);ctx.fillText((end/1000).toFixed(3)+' ms',right-90,207);
+ ctx.strokeStyle='#73e9ce';ctx.lineWidth=1.6;ctx.beginPath();data.forEach((v,j)=>ctx.lineTo(82+f.rows[j][0]/end*(right-82),span?20+(hi-v)/span*164:102));ctx.stroke();
+}
+function channels(){
+ const f=active();signal.replaceChildren(...f.columns.slice(1).map((n,i)=>new Option(n,i+1)));const rpm=f.columns.indexOf('motor_rpm');if(rpm>0)signal.value=rpm;plot();
+}
+w.onchange=channels;signal.onchange=plot;$('#waves').ontoggle=plot;onresize=plot;
+$('#csv').onclick=()=>{const f=active(),a=document.createElement('a');a.href=URL.createObjectURL(new Blob([[f.columns,...f.rows].map(r=>r.join(',')).join('\n')],{type:'text/csv'}));a.download='window-'+f.id+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)};
+function renderTrail(windows){
+ const root=$('#trail'),names={recurrence:"负载与转速周期",motion:"零速与测速脉冲",angle:"角度与运动",phases:"三相同窗",control:"控制使能与输入输出",response:"负载响应",load:"扰动与转速",residual:"三相残差"};
+ const checks=windows.at(-1)?.checks??[];
+ root.replaceChildren();root.hidden=!checks.length;
+ if(!checks.length)return;
+ const add=(parent,tag,value,cls)=>{
+   const el=document.createElement(tag);el.textContent=value;if(cls)el.className=cls;parent.append(el);return el;
+ };
+ const title=k=>names[k]??k.at(-1)+' 相零电流辨别';
+ add(root,'strong','逐窗复核　'+checks.filter(x=>x.resolved!=null).length+' / '+checks.length+' 项已有证据');
+ const table=add(root,'table',''),head=add(table,'tr','');
+ add(head,'th','核对项目');
+ for(const w of windows)add(head,'th','采集 #'+w.id+' 后');
+ for(const {key} of checks){
+   const tr=add(table,'tr','');add(tr,'td',title(key));
+   for(const w of windows){
+     const item=w.checks?.find(x=>x.key===key);
+     add(tr,'td',!item?'未触发':item.resolved!=null?'已核实 · #'+item.resolved:item.absentInLatest.length?'待补 · 缺 '+item.absentInLatest.length+' 路':'信号不足或矛盾',!item?'muted':item.reason?'open':'done');
+   }
+ }
+ for(const w of windows){
+   for(const item of w.checks??[]){
+     if(item.reason&&item.absentInLatest.length)add(root,'small','#'+w.id+'　'+title(item.key)+' · 本窗未采 '+item.absentInLatest.join('、'));
+   }
+ }
+ add(root,'small','每列记录收到该窗口后的状态。已核实项标注实际证据所在窗口，不能据此推断窗口之间的运行状态。');
+}
+function show(n){
+ index=(n+cases.length)%cases.length;const c=cases[index];
+ buttons.forEach((b,k)=>b.setAttribute('aria-pressed',k===index));
+ document.querySelectorAll('details').forEach(d=>d.open=false);
+ $('#stamp').textContent='已执行 '+c.actions.length+' 次　嵌套参数 '+c.nested+' 次　带正文或代码块 '+c.wrapped+' 次　变量读取 '+c.reads+' 次　'+(c.windows.map(f=>'#'+f.id+' · '+f.hz+' Hz × '+f.count+' 点').join('　')||'未采波形')+'　失败调用 '+c.failed+' 次';
+ $('#retry').textContent=c.retries.map(seq=>'采样尝试　'+seq.map(a=>a.rate+' Hz '+(a.ok?'成功':'失败')).join(' → ')).join('　');
+ const adjustments=c.windows.filter(w=>w.adjustment).map(w=>'#'+w.id+' 规划 '+w.adjustment.requestedHz+' → '+w.adjustment.plannedHz+' Hz');
+ if(adjustments.length)$('#retry').textContent+='　'+adjustments.join('　');
+ $('#efforts').textContent=(c.converged?'窗口 #'+c.converged+' 交叉验证完成，关闭工具并请求模型结论。　':'')+'本题 '+((c.end-c.start)/1000).toFixed(1)+' 秒　模型请求 '+c.calls.length+' 次　'+c.calls.map(x=>(x.effort??'默认')+(x.error?' ×':'')).join(' → ');
+ $('#steps').textContent=c.actions.map((a,i)=>(i+1)+'  '+a.tool+'  '+(a.names?.join(', ')??a.query??('#'+a.id))+(a.rate?' · '+a.rate+' Hz':'')+(a.count?' × '+a.count:'')).join('\n');
+ renderTrail(c.windows);
+ $('#review').hidden=!c.review;
+ if(c.review){
+   $('#verdict').textContent='候选 '+c.review.length+' 次 · '+(c.review.at(-1).accepted.length?'最终保留 '+c.review.at(-1).accepted.length+' 项 · 由插件按实测值生成':'证据不足，未发布诊断');
+   const reasons=[
+     [/Periodic speed|Speed variation/,"周期波动缺少同窗扰动输入与响应"],
+     [/Persistent current/,"三相和存在持续残差，缺少同窗指令对照"],
+     [/Zero phase/,"零电流相缺少同窗变化指令"],
+     [/Zero speed/,"零速缺少同窗运动证据"],
+     [/Motion conflict/,"运动信号矛盾，角度证据不足"],
+     [/Control mode/,"控制状态与实际输入输出未在同窗核实"],
+     [/Expected only/,"候选格式不合规"],
+     [/lacks the cited/,"引用了本窗口未采集的信号"]
+   ];
+   $('#decisions').replaceChildren(...c.review.map((r,i)=>{
+     const box=document.createElement('article');
+     const line=(tag,text)=>{const p=document.createElement(tag);p.textContent=text;box.append(p)};
+     if(r.error)box.className='reject';
+     line('strong','第 '+(i+1)+' 次提交 · '+(r.error?'局部复核':'已核实'));
+     line('div','沿用 '+r.previous+' 项 · 新增 '+(r.accepted.length-r.previous)+' 项 · 排除 '+r.rejected.length+' 项');
+     const unequal=r.error?.includes('Correct comparison.')&&r.error.match(/Window #(\d+) has (\d+) unequal/);
+     const cause=reasons.filter(([pattern])=>pattern.test(r.error)).map(x=>x[1]).join('。');
+     line('div',unequal?'窗口 #'+unequal[1]+' 存在 '+unequal[2]+' 个不相等的点，比较结论不符':cause||r.error||'插件核实候选判断，并按各窗口生成说明。');
+     for(const item of r.rejected){
+       const hit=item.error.match(/Window #(\d+) has (\d+) unequal samples. (\w+) vs (\w+) RMS=([^,]+), max=([^,]+), within=(true|false), tracking=(true|false)/);
+       if(hit)line('small','#'+hit[1]+' · '+hit[3]+' 对 '+hit[4]+' · RMS '+hit[5]+' · 最大 '+hit[6]+' · '+(hit[7]==='true'?'容差内':'超容差')+' · '+(hit[8]==='true'?'近似跟踪':'不满足动态跟踪'));
+     }
+     const next=c.review[i+1];
+     const extra=next?.windows.filter(id=>!r.windows.includes(id))??[];
+     line('small',extra.length?'补采 '+extra.map(id=>'#'+id).join('、'):next?'模型重新提交判断':'可用窗口 '+(r.windows.map(id=>'#'+id).join('、')||'无'));
+     return box;
+   }));
+   $('#claims').textContent=c.review.map((r,i)=>[
+     '第 '+(i+1)+' 次 · 可用窗口 '+r.windows.map(id=>'#'+id).join('、'),
+     r.draft,r.error?'需复核 · '+r.error:'通过','本次保留 '+JSON.stringify(r.accepted),
+     ...r.additionalTools.map(t=>'后续调用 · '+JSON.stringify(t))
+   ].join('\n')).join('\n\n');
+ }
+ $('#answer').textContent=c.reply;$('#answer').scrollTop=0;
+ $('#requests').textContent=JSON.stringify(c.calls,null,2);$('#measures').textContent=c.measures.join('\n\n');
+ $('#waves').hidden=!c.windows.length;
+ w.replaceChildren(...c.windows.map((f,i)=>new Option('#'+f.id,i)));if(c.windows.length){w.selectedIndex=c.windows.length-1;channels()}
+ pic.src=c.img;
+}
+function stop(){clearInterval(timer);timer=null;play.textContent='自动播放'}
+play.onclick=()=>{if(timer)return stop();timer=setInterval(()=>show(index+1),9500);play.textContent='暂停'};
+pic.onclick=()=>document.fullscreenElement?document.exitFullscreen():pic.requestFullscreen();
+onkeydown=e=>{if(e.target.tagName!=='SELECT'&&['ArrowRight','ArrowLeft'].includes(e.key)){stop();show(index+(e.key==='ArrowRight'?1:-1))}};
+stop();show(Math.max(0,cases.findIndex(c=>String(c.mode)===location.hash.slice(1))))
+</script></html>

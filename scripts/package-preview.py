@@ -82,7 +82,8 @@ def release_file(source, pkg):
     if source == ROOT / "MARKETPLACE.md":
         return gallery_page(pkg)
     if source == ROOT / "README.md":
-        return (ROOT / "docs/USER_GUIDE.md").read_bytes()
+        # The guide is also installed at the extension root, one level above docs.
+        return (ROOT / "docs/USER_GUIDE.md").read_bytes().replace(b"](acp.md)", b"](docs/acp.md)")
     if source.name not in ("package.json", "package.nls.json", "package.nls.zh.json"):
         return source.read_bytes()
     data = json.loads(source.read_text(encoding="utf-8"))

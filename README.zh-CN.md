@@ -14,7 +14,7 @@
 
 **0.1.3** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
 
-> [使用手册](docs/USER_GUIDE.md) · [Marketplace 介绍页](MARKETPLACE.md) · [更新记录](CHANGELOG.md) · [目标适配与验证范围](docs/portability/README.md) · [ACP 协作适配器](docs/acp.md)
+> [使用手册](docs/USER_GUIDE.md) · [Marketplace 介绍页](MARKETPLACE.md) · [更新记录](CHANGELOG.md) · [目标适配与验证范围](docs/portability/README.md) · [ACP 协作适配器](docs/acp.md) · [主 Chat 真机验证与复现](docs/validation/main-chat/README.md)
 
 ![源码、汇编、寄存器与内存联动](docs/marketplace/breakpoint.png)
 

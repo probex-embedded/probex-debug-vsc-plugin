@@ -1,0 +1,200 @@
+{
+  "sha256": "3193fee80a86557978bafe2cd775b10b33312e3fc17ca91f87ce849ae58fea1b",
+  "cases": [
+    {
+      "injected": 0,
+      "ack": 56,
+      "submitted": 4438,
+      "answered": 31665,
+      "mode": 8,
+      "events": [
+        {
+          "ms": 14516,
+          "action": "search"
+        },
+        {
+          "ms": 17274,
+          "action": "capture",
+          "id": 1
+        },
+        {
+          "ms": 19327,
+          "action": "capture",
+          "id": 2
+        },
+        {
+          "ms": 21660,
+          "action": "capture",
+          "id": 3
+        },
+        {
+          "ms": 23729,
+          "action": "capture",
+          "id": 4
+        },
+        {
+          "ms": 29333,
+          "action": "verify",
+          "accepted": 10,
+          "rejected": 0,
+          "passed": true
+        }
+      ],
+      "claims": [
+        {
+          "id": 1,
+          "signal": "motor_rpm",
+          "test": "different",
+          "other": "motor_ref_rpm"
+        },
+        {
+          "id": 1,
+          "signal": "motor_iq_ma",
+          "test": "equal",
+          "other": "motor_iq_cmd_ma"
+        },
+        {
+          "id": 2,
+          "signal": "motor_ia_ma",
+          "test": "periodic"
+        },
+        {
+          "id": 2,
+          "signal": "motor_ib_ma",
+          "test": "periodic"
+        },
+        {
+          "id": 2,
+          "signal": "motor_ic_ma",
+          "test": "periodic"
+        },
+        {
+          "id": 3,
+          "signal": "motor_rpm",
+          "test": "zero"
+        },
+        {
+          "id": 3,
+          "signal": "motor_tach_edges",
+          "test": "varying"
+        },
+        {
+          "id": 4,
+          "signal": "motor_rpm",
+          "test": "zero"
+        },
+        {
+          "id": 4,
+          "signal": "motor_tach_edges",
+          "test": "varying"
+        },
+        {
+          "id": 4,
+          "signal": "electrical_angle_mdeg",
+          "test": "constant"
+        }
+      ],
+      "report": "窗口 #1（254 ms）目标转速 1500 rpm，上报转速 0 rpm。上报零速，不能单凭该值确认停转。\n\n窗口 #2（254 ms）速度环使能，输入和输出同窗可见，交轴电流指令 1200 mA，不能据此断定动态性能。\n\n窗口 #3（254 ms）上报转速 0 rpm。上报零速但测速计数增加 381，疑似转速遥测异常。\n\n窗口 #4（254 ms）上报转速 0 rpm。上报零速但测速计数增加 381，疑似转速遥测异常。电角度恒定在 230361 mdeg，测速计数增加 381，疑似角度遥测冻结，仍需排除同步采样。\n\n结论限于列出的采样窗口，不推断间隔内状态。",
+      "answer": "窗口 #1（254 ms）目标转速 1500 rpm，上报转速 0 rpm。上报零速，不能单凭该值确认停转。\n\n窗口 #2（254 ms）速度环使能，输入和输出同窗可见，交轴电流指令 1200 mA，不能据此断定动态性能。\n\n窗口 #3（254 ms）上报转速 0 rpm。上报零速但测速计数增加 381，疑似转速遥测异常。\n\n窗口 #4（254 ms）上报转速 0 rpm。上报零速但测速计数增加 381，疑似转速遥测异常。电角度恒定在 230361 mdeg，测速计数增加 381，疑似角度遥测冻结，仍需排除同步采样。\n\n结论限于列出的采样窗口，不推断间隔内状态。"
+    },
+    {
+      "injected": 36452,
+      "ack": 36549,
+      "submitted": 41280,
+      "answered": 62380,
+      "mode": 4,
+      "events": [
+        {
+          "ms": 48695,
+          "action": "search"
+        },
+        {
+          "ms": 49900,
+          "action": "search"
+        },
+        {
+          "ms": 52612,
+          "action": "capture",
+          "id": 5
+        },
+        {
+          "ms": 55134,
+          "action": "capture",
+          "id": 6
+        },
+        {
+          "ms": 60431,
+          "action": "verify",
+          "accepted": 12,
+          "rejected": 0,
+          "passed": true
+        }
+      ],
+      "claims": [
+        {
+          "id": 5,
+          "signal": "motor_ref_rpm",
+          "test": "range"
+        },
+        {
+          "id": 5,
+          "signal": "motor_rpm",
+          "test": "zero"
+        },
+        {
+          "id": 5,
+          "signal": "speed_error_rpm",
+          "test": "range"
+        },
+        {
+          "id": 5,
+          "signal": "motor_iq_cmd_ma",
+          "test": "range"
+        },
+        {
+          "id": 5,
+          "signal": "motor_iq_ma",
+          "test": "equal",
+          "other": "motor_iq_cmd_ma"
+        },
+        {
+          "id": 5,
+          "signal": "dc_bus_mv",
+          "test": "range"
+        },
+        {
+          "id": 5,
+          "signal": "inverter_temp_dC",
+          "test": "range"
+        },
+        {
+          "id": 5,
+          "signal": "shaft_load_mNm",
+          "test": "range"
+        },
+        {
+          "id": 6,
+          "signal": "motor_rpm",
+          "test": "zero"
+        },
+        {
+          "id": 6,
+          "signal": "motor_tach_edges",
+          "test": "zero"
+        },
+        {
+          "id": 6,
+          "signal": "speed_loop_enabled",
+          "test": "constant"
+        },
+        {
+          "id": 6,
+          "signal": "speed_loop_feedback_rpm",
+          "test": "zero"
+        }
+      ],
+      "report": "窗口 #5（630 ms）目标转速 1500 rpm，上报转速 0 rpm。上报零速，不能单凭该值确认停转。\n\n窗口 #6（630 ms）上报转速 0 rpm。零速且测速计数不变，符合停转表现，机械堵转尚未证实。速度环使能，输入和输出同窗可见，交轴电流指令 4200 mA，不能据此断定动态性能。静止时各相电流幅值可以不同，仅凭幅值差异不能判定相故障。\n\n结论限于列出的采样窗口，不推断间隔内状态。",
+      "answer": "窗口 #5（630 ms）目标转速 1500 rpm，上报转速 0 rpm。上报零速，不能单凭该值确认停转。\n\n窗口 #6（630 ms）上报转速 0 rpm。零速且测速计数不变，符合停转表现，机械堵转尚未证实。速度环使能，输入和输出同窗可见，交轴电流指令 4200 mA，不能据此断定动态性能。静止时各相电流幅值可以不同，仅凭幅值差异不能判定相故障。\n\n结论限于列出的采样窗口，不推断间隔内状态。"
+    }
+  ]
+}

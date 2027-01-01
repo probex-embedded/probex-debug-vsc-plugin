@@ -1,0 +1,104 @@
+<style>
+#verify {padding:12px 16px;border-left:3px solid #71e1c9;background:#16232f;overflow:auto}
+#verify table {width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+#verify th,#verify td{text-align:right;padding:5px 9px;border-bottom:1px solid #334654;white-space:nowrap}
+#verify th:first-child,#verify td:first-child{text-align:left}
+#verify h3{font-size:15px;margin:12px 0 4px;color:#71e1c9}
+</style>
+<details id="verify"><summary>核对窗口范围、控制反馈、负载、电流、电角度与频率倍数</summary>
+<small>每转次数 = 信号频率 ÷ 同窗平均机械转频。每次转数是它的倒数。只有当转速候选量代表实际轴速时才适用。同频不能证明因果。间隔数是相邻上升沿形成的完整周期数，短窗或间隔不稳定时需谨慎解读。</small>
+<div id="checks"></div></details>
+<script>
+function renderEvidence(windows){
+ const box=document.querySelector('#checks');
+ box.replaceChildren();
+ const add=(parent,tag,text)=>{
+   const node=document.createElement(tag);
+   node.textContent=text??'';parent.append(node);return node;
+ };
+ const fmt=x=>Number.isFinite(x)?Number(x.toPrecision(5)):'—';
+ for(const w of windows){
+   const e=w.evidence;
+   add(box,"p","窗口 #"+w.id+" 实采通道 · "+w.columns.slice(1).join(" · "));
+   const [rpm,feedback,setpoint,error]=["motor_rpm","speed_loop_feedback_rpm","motor_ref_rpm","speed_error_rpm"].map(n=>w.columns.indexOf(n));
+   const compare=(label,residual)=>{
+     const delta=w.rows.map(r=>Math.abs(residual(r)));
+     add(box,"p",label+" · 不相等 "+delta.filter(x=>x!==0).length+" / "+delta.length+" 点 · 最大绝对差 "+Math.max(...delta)+" rpm。通道读取可能有时间偏差。");
+   };
+   if(rpm>0 && feedback>0)compare("上报转速与控制反馈",r=>r[rpm]-r[feedback]);
+   if(setpoint>0 && feedback>0 && error>0)compare("给定减反馈与速度误差",r=>r[setpoint]-r[feedback]-r[error]);
+   const pairs=w.columns.filter(n=>/^motor_i[abcq]_ma$/.test(n)&&w.columns.includes(n.replace(/_ma$/,"_cmd_ma")));
+   if(pairs.length){
+     const table=add(box,"table"),header=add(table,"tr");
+     for(const h of ["电流对指令 · mA","不同点","误差 RMS","最大误差","容差","容差内","跟踪"])add(header,"th",h);
+     for(const name of pairs){
+       const i=w.columns.indexOf(name),j=w.columns.indexOf(name.replace(/_ma$/,"_cmd_ma"));
+       const y=w.rows.map(r=>r[j]),d=w.rows.map(r=>r[i]-r[j]);
+       const mean=y.reduce((s,v)=>s+v,0)/y.length;
+       const ac=Math.hypot(...y.map(v=>v-mean))/Math.sqrt(y.length),rms=Math.hypot(...d)/Math.sqrt(d.length);
+       const tol=Math.max(...y.map(Math.abs))/20,max=Math.max(...d.map(Math.abs));
+       const row=add(table,"tr");
+       for(const cell of [name,d.filter(Boolean).length+"/"+d.length,fmt(rms),fmt(max),fmt(tol),max<=tol?"是":"否",
+          new Set(y).size===1?"静态":rms<=ac/20&&max<=ac/10?"近似跟踪":"未达阈值"])add(row,"td",cell);
+     }
+     add(box,"small","诊断容差取指令绝对峰值的 5%。跟踪要求误差 RMS 及最大误差分别不超过指令交流 RMS 的 5% 及 10%。");
+   }
+   if(!e)continue;
+   const ref=e.rpmCandidate;
+   add(box,'h3','窗口 #'+w.id+(ref?' · '+ref.name+' 均值 '+fmt(ref.meanRPM)+' rpm · '+fmt(ref.rotationsHz)+' Hz':' · 无可用的非零转速基准'));
+   if(e.causal){
+     const c=e.causal;
+     const range=r=>!r?"未采集":r[0]===r[1]?String(r[0]):r.join(" 至 ");
+     add(box,"p","负载 (mNm) "+range(c.load_mNm)+" · 同窗变化量 "+(c.varyingResponses.join(", ")||"无可用变化")+"。共同变化不能单独证明因果。");
+     add(box,"p","速度环使能 "+range(c.speedLoopEnable)+" · 环路反馈 (rpm) "+range(c.feedbackRPM)+" · 电流指令 (mA) "+range(c.commandMA)+"。仅凭误差或恒定电流无法确定控制模式。");
+   }
+   for(const m of e.motion??[]){
+     const parts=[m.name,m.zeroThroughout?'全窗零速':'转速有非零读数'];
+     if(m.previousRPM!=null)parts.push('切换前 '+m.previousRPM+' rpm');
+     if(m.transitionAgeMs)parts.push('距切换 '+m.transitionAgeMs.join(' – ')+' ms');
+     if(m.tachChanged!=null)parts.push(m.tachChanged?'测速脉冲计数变化':'测速脉冲计数未变');
+     add(box,'p',parts.join(' · '));
+   }
+   if(e.positionConsistency)add(box,'p','转速为零但测速计数变化。本窗没有可核对的电角度，不能确认角度冻结。');
+   for(const a of e.angles??[]){
+     add(box,'p',a.name+'　首末值 '+a.firstMdeg+' → '+a.lastMdeg+' mdeg　变化 '+a.changes+' 次　'+
+       (a.tachDelta==null?'无可用的同窗脉冲增量':'脉冲增量 '+a.tachDelta+'，递增 '+a.increasingSteps+' 次')+
+       (a.constantDespitePulses?'　角度恒定但脉冲持续变化，可能冻结，也需排除同步采样混叠。':''));
+   }
+   if(e.periods.length){
+     const table=add(box,'table');
+     const header=add(table,'tr');
+     for(const s of ['信号','Hz','每转次数','每次转数','间隔数','间隔范围 (ms)'])add(header,'th',s);
+     for(const p of e.periods){
+       const tr=add(table,'tr');
+       for(const value of [p.name,fmt(p.hz),fmt(p.cyclesPerRevolution),fmt(p.revolutionsPerCycle),p.observedIntervals,p.intervalMs.map(fmt).join(' – ')])add(tr,'td',value);
+     }
+   }
+   for(const p of e.periods.filter(p=>p.twoLevel)){
+     const v=p.twoLevel;
+     add(box,'p',p.name+'　两电平 '+v.levels.join(' ↔ ')+'　完整平台 '+v.completePlateaus+' 段　每段 '+v.dwellMs.map(fmt).join(' – ')+' ms');
+   }
+   for(const g of e.phaseSums){
+     if(g.zeroChannels?.length)add(box,'p','全窗为零 '+g.zeroChannels.join(', ')+'　同期有变化 '+(g.changingChannels.join(', ')||'无'));
+     if(g.kcl){
+       add(box,'small','插件逐点反推 · 假设三线制且另两相方向与读数可信。反号比例只计两者都非零的样本，零样本不作为符号一致的证据。');
+       const table=add(box,'table'),tr=add(table,'tr');
+       for(const label of ['通道','实测均值','反推均值','指令均值','反推与实测反号','反推与指令反号','反推与指令 RMS 差'])add(tr,'th',label);
+       const ratio=(a,b)=>b?a+' / '+b:'—';
+       const signed=x=>x>0?'+'+x:(x??'—');
+       for(const k of g.kcl){
+         const row=add(table,'tr');
+         for(const value of [k.name,signed(k.measuredMean),signed(k.expectedMean),signed(k.commandMean),ratio(k.measuredOppositeSignPairs,k.measuredNonzeroPairs),ratio(k.oppositeSignPairs,k.nonzeroPairs),fmt(k.rmsToCommand)])add(row,'td',value);
+       }
+     }
+     if(!g.kcl && g.zeroChannels?.length===1 && g.changingChannels.length===2){
+       const absent=g.zeroChannels[0];
+       add(box,'p','事后复算 · 若三线制且另两相读数可靠，'+absent+' 的预期均值 = −('+g.changingChannels.join(' + ')+') 的均值 = '+fmt(-g.sumMean)+'。该推算不等于实际测量，不能单独证明故障原因。');
+     }
+     for(const a of g.response??[])add(box,'p',a.command+' 指令峰峰值 '+fmt(a.commandSpan)+'　与 '+a.name+' 的均方根差 '+fmt(a.rmsDifference));
+     add(box,'p',g.names.join(' + ')+'　均值 '+fmt(g.sumMean)+'　标准差 '+fmt(g.sumStdDev)+'　范围 '+fmt(g.sumMin)+' 至 '+fmt(g.sumMax)+'　恒定通道 '+(g.constantChannels.join(', ')||'无'));
+   }
+ }
+ if(!box.childElementCount)add(box,'p','本轮没有可核对的周期或同窗三相数据。');
+}
+</script>

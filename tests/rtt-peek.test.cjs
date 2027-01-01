@@ -237,3 +237,21 @@ test("只读预览发现选中通道已关闭，先更新列表，不擅自读�
   assert.equal(live.data.rtt.entries[0].text,"fresh");
   assert.deepEqual(forbidden,[]);
 });
+
+test("Chat RTT preview preserves the active terminal and target cursor",async()=>{
+  const {live,target,fill,ram,forbidden}=fixture();
+  const adapter=live.adapter;
+  Object.assign(target,{hardware:true,image:{bindingInfo:{}}});
+  Object.assign(adapter,{live,enqueue:fn=>fn()});
+  const terminal=live.data.rtt;
+  terminal.streaming=true;
+  fill(31,"live 42");
+  const before=Buffer.from(ram);
+  const tools=require("../native/chat-capture.cjs").bindCapture(()=>adapter);
+  const result=await tools.run({channel:0},{},"probex_rtt");
+  assert.equal(result.text,"live 42");
+  assert.equal(live.data.rtt,terminal);
+  assert(terminal.streaming);
+  assert.deepEqual(ram,before);
+  assert.deepEqual(forbidden,[]);
+});

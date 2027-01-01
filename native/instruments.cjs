@@ -69,6 +69,15 @@ class Instruments {
     return this.current();
   }
 
+  selectChannels(channels,plan){
+    const d=this.data,t=this.target;
+    d.sampleVariables=t.sampleVariables=t.summary.sampleVariables=channels;
+    d.sampling=plan;
+    d.signalRevision=(d.signalRevision??0)+1;
+    d.capture=null;
+    d.error="";
+  }
+
   async prepareObservation(){
     if(!await this.connect())return false;
     if(this.target.request==="attach" && this.target.sampleVariables?.length && this.target.board)
@@ -529,7 +538,7 @@ class Instruments {
     return this.pinned.get(id)??this.recent.find(f=>f.id===id);
   }
 
-  async acquire(window) {
+  async acquire(window,checkOwner) {
     const {rate,regions}=window;
     const stream=!!this.streamingScope;
     // When sharing the wire, yield to live reads and stop checks. Publish a
@@ -571,6 +580,7 @@ class Instruments {
       ...(this.target.connection?.transport==="swd" && !this.target.connection.apv2 && {live:true})
     });
     if(!this.current())return false;
+    checkOwner?.();
     // A STOP may already have cleared the display while this read was in flight.
     const received=stream && this.receiveRtt(res.scope_rtt,window.traceSink);
     if(this.window!==window)return false;

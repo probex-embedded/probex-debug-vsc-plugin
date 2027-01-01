@@ -80,12 +80,14 @@ async function setup(ctx,options) {
   if(pkg.version!==bundle.version || digest!==bundle.sha256)throw Error("请重新打包当前开发预览");
   run('--install-extension',vsix);
   const installed=run('--list-extensions','--show-versions').trim();
-  if(!installed.includes(pkg.publisher+'.'+pkg.name+'@'+pkg.version))throw Error('Missing packaged VSIX: '+installed);
+  if(!installed.toLowerCase().includes((pkg.publisher+'.'+pkg.name+'@'+pkg.version).toLowerCase()))throw Error('Missing packaged VSIX: '+installed);
   ctx.app=await electron.launch({executablePath:code+'/code',env,timeout:20000,
     args:['--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--ozone-platform=x11',
       '--skip-welcome','--skip-release-notes','--disable-updates','--disable-telemetry',
       '--disable-sync',...(review?[]:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost','--password-store=basic']),
       '--new-window','--extensionDevelopmentPath='+__dirname+'/hil-tool',
+      // The simulation profile and standalone commands exist only in source.
+      ...(options.simulation&&lmTest?['--extensionDevelopmentPath='+root]:[]),
       ...(lmTest?['--extensionDevelopmentPath='+__dirname+'/lm-fixture']:[]),
       ...profileArgs,project,...(options.open?[path.join(project,options.open)]:[])]});
   const app=ctx.app;

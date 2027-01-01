@@ -7,9 +7,9 @@
   const $=selector=>document.querySelector(selector);
   const esc=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
   const tool=(action,name,label)=>'<button class="tool" data-action="'+action+'" title="'+label+'" aria-label="'+label+'">'+icon(name,15)+'</button>';
-  const automatic={id:"",name:"VS Code"}, local={id:"local",get name(){return pxText("本地快照")}};
+  const automatic={id:"",get name(){return pxText("VS Code · 自动")}}, local={id:"local",get name(){return pxText("本地快照")}};
   const {model:saved,books={}}=host.getState()||{};
-  let selected=saved?.id==="local"?local:saved?.id?saved:automatic, models=[], loading=false, modelError="";
+  let selected=saved?.id==="local"?local:saved?.id?saved:automatic, models=[], loading=false, modelError="",canQuery=false;
   let current,state,previous,pending,sequence=0,toastTimer,lastStep,book;
   const records=[], turns=[];
   const live=()=>current?.instruments||{};
@@ -120,7 +120,8 @@
     $("#selection").textContent=picked().length?pxText("已选 {0} 条",picked().length):"";
     $("#empty").hidden=!!hasRecords||!!current;
     $("#empty").textContent=pxText("未连接调试会话");
-    $("#modelName").textContent=(selected.id.startsWith("acp:")?"ACP · ":"")+selected.name;
+    $("#modelName").textContent=selected.provider?selected.name+" · "+selected.provider:selected.name;
+    action("models").title=selected.id?$("#modelName").textContent:pxText("优先使用支持工具调用的 VS Code 模型，不自动切换到 ACP");
     action("history").disabled=!current;
     action("snapshot").disabled=!state?.snapshot;
     action("clear").disabled=action("copy").disabled=!hasRecords;
@@ -240,11 +241,22 @@
     action("models").setAttribute("aria-expanded","false");
   }
   function modelMenu(){
-    const row=m=>'<button data-model="'+esc(m.id)+'">'+(m.id===selected.id?icon("Check",14):'<span class="spacer"></span>')+
-      '<span class="cut">'+esc(m.name)+'</span><small>'+esc(m.provider||"")+'</small></button>';
-    menu.innerHTML=row(automatic)+models.map(row).join("")+
+    const native=models.filter(m=>m.id.startsWith("vscode:"));
+    const agents=models.filter(m=>m.id.startsWith("acp:"));
+    const title=m=>m===automatic?pxText("优先使用支持工具调用的 VS Code 模型，不自动切换到 ACP"):
+      m===local?m.name:m.name+" · "+m.id.replace(/^acp:[^:]+:\d+:(pick:)?/,"");
+    const detail=m=>m===automatic?native[0]?.name:m.tools==null?m.provider:
+      m.provider+" · "+(m.tools?pxText("支持工具"):pxText("仅文本"));
+    const row=m=>'<button data-model="'+esc(m.id)+'" title="'+esc(title(m))+'">'+
+      (m.id===selected.id?icon("Check",14):'<span class="spacer"></span>')+
+      '<span class="cut">'+esc(m.name)+'</span><small>'+esc(detail(m))+'</small></button>';
+    menu.innerHTML=row(automatic)+native.map(row).join("")+
+      (!loading&&!native.length?`<button data-action="open-chat">${pxText("{0}在 VS Code Chat 配置模型",icon("Settings",14))}</button>`:"")+
+      (current?.hardware&&state?.chatAvailable?'<button data-action="open-chat">'+icon("ArrowUpRight",14)+esc(pxText("在 VS Code Chat 使用 #probeXLive"))+'</button>':"")+
+      (agents.length||canQuery?'<div class="rule"></div>':"")+
+      (canQuery?'<button data-action="query-stdio" '+(loading?'disabled':'')+' title="'+esc(pxText("启动已配置的代理查询模型，不发送调试快照"))+'">'+icon("RefreshCw",14)+esc(pxText("查询 ACP 模型"))+'</button>':"")+
+      agents.map(row).join("")+
       '<div id="modelStatus">'+esc(loading?pxText("正在查找模型…"):modelError||(!models.length?pxText("暂无可用模型"):""))+'</div>'+
-      (!loading&&!models.length?`<button data-action="open-chat">${pxText("{0}在 VS Code Chat 配置模型",icon("Settings",14))}</button>`:"")+
       '<div class="rule"></div>'+row(local);
   }
   function contextMenu(){
@@ -252,6 +264,24 @@
     menu.innerHTML=`<button data-action="write">${pxText("{0}新建笔记",icon("Plus",14))}</button>${position()?.mnemonic?`<button data-action="quote-position">${pxText("{0}指令 {1}",icon("Code",14),esc(position().address))}</button>`:""}${capture?`<button data-action="quote-wave">${pxText("{0}波形 #{1}",icon("Activity",14),capture.id)}</button>`:""}${rtt?.entries?.length?`<button data-action="quote-rtt">${pxText("{0}最近的 RTT 消息",icon("Terminal",14))}</button>`:""}${memory?`<button data-action="quote-memory">${pxText("{0}内存 {1}",icon("MemoryStick",14),esc(assistant.address(memory.address)))}</button>`:""}${state.canPropose&&state.identity?`<div class="rule"></div><button data-action="approve" data-id="${esc(state.identity)}">${pxText("{0}运行到临时断点",icon("Resume",14))}</button>`:""}`;
   }
 
+
+  function appendMeasurement(turn,{operation,ok,args,result}){
+    const block=document.createElement("div");
+    block.className="measurement"+(ok?"":" failed");
+    const details=document.createElement("details"),summary=document.createElement("summary");
+    const names={probex_search:pxText("查找变量"),probex_read:pxText("读取变量"),probex_capture:pxText("采集波形"),
+      probex_ram:pxText("读取内存"),probex_rtt:pxText("预览 RTT"),probex_rows:pxText("原始采样值")};
+    const value=result.hz?result.count+" @ "+(result.adjustment?result.adjustment.requestedHz+" → ":"")+result.hz+" Hz":result.total??result.rows?.length??result.bytes?.length??"";
+    summary.textContent=(ok?"✓ ":"✗ ")+(names[operation]??operation)+"  "+value;
+    const body=document.createElement("pre");
+    body.textContent=pxText("调用参数")+"\n"+args+"\n"+pxText("返回结果")+"\n"+JSON.stringify(result,null,2);
+    details.append(summary,body);
+    block.append(details);
+    if(ok && Number.isInteger(result.id) && ["probex_capture","probex_rows"].includes(operation)){
+      block.insertAdjacentHTML("beforeend",reference({kind:"波形",windowId:result.id}));
+    }
+    turn.row.querySelector(".measurements").append(block);
+  }
 
   // Model markup is escaped before formatting. Only session references can navigate.
   function renderTurn(turn){
@@ -263,18 +293,20 @@
         tool("copy-one","Copy",pxText("复制问答"))+tool("remove","X",pxText("移除问答"))+'</div>'+
         '<div class="question">'+esc(turn.question)+'</div><div class="links">'+
           [...new Set(turn.items.map(reference))].join("")+'</div><div class="model"></div>'+
-        '<div class="answer"></div><div class="result"></div>';
+        '<div class="measurements"></div><div class="answer"></div><div class="result"></div>';
       $("#thread").append(row);
     }
     const row=turn.row;
-    row.querySelector(".model").textContent=turn.modelId==="local"?local.name:turn.model;
+    const label=row.querySelector(".model");
+    label.textContent=turn.modelId==="local"?local.name:turn.model;
+    label.title=turn.resolvedId||label.textContent;
     row.querySelector(".answer").innerHTML=esc(turn.reply)
       .replace(/^\s*#{1,4}\s+(.+)$/gm,"<b>$1</b>")
       .replace(/\*\*([^*\n]+)\*\*/g,"<strong>$1</strong>")
       .replace(/\x60{3}(?:[a-z]+\n)?([\s\S]*?)\x60{3}|\x60([^\x60\n]+)\x60/gi,
         (_,block,inline)=>block!=null?"<pre>"+block+"</pre>":"<code>"+inline+"</code>");
     const result=row.querySelector(".result");
-    result.textContent=turn.cancelled?pxText("已停止"):pending===turn&&!turn.reply?pxText("等待回复…"):"";
+    result.textContent=turn.cancelled?pxText("已停止"):pending===turn&&turn.capturing?turn.capturing+"…":pending===turn&&!turn.reply?pxText("等待回复…"):"";
     if(turn.error)result.innerHTML=`<div class="error">${esc(turn.error)}</div><button class="link" data-action="retry-local">${pxText("用本地快照重试")}</button>`;
     if(pinned)messages.scrollTop=messages.scrollHeight;
   }
@@ -293,7 +325,8 @@
     if(!question){prompt.focus();return}
     const id="turn-"+(++sequence);
     const turn={id,question,items,stamp:stamp(),model:model.name,modelId:model.id,reply:""};
-    const history=turns.filter(t=>t.reply&&t.modelId===model.id&&!t.cancelled&&!t.error).slice(-3).map(({question,reply})=>({question,reply}));
+    const history=turns.filter(t=>t.reply&&t.modelId===model.id&&!t.cancelled&&!t.error).slice(-3)
+      .map(({question,reply,resolvedId})=>({question,reply,resolvedId}));
     const refs=items.map(item=>({kind:item.kind,interval:item.interval,text:summary(item)+(item.archived?`
 ${pxText("历史记录 · {0}",item.stamp)}`:""),
       stop:item.archived?null:item.stop,windowId:item.archived&&item.windowId!=null?"archived-"+item.windowId:item.windowId}));
@@ -345,7 +378,7 @@ ${pxText("历史记录 · {0}",item.stamp)}`:""),
       if(live().rtos?.time!==Number(time))return notify(pxText("RTOS 已刷新，摘录保留的是当时的读数"));
       return post("showTab",{tab,generation:state.scene.generation,rtos:{page,address:Number(address),time:Number(time)}});
     }
-    if(tab)return post("showTab",b.dataset.windowId==null?{tab}:{tab,windowId:Number(b.dataset.windowId)});
+    if(tab)return post("showTab",b.dataset.windowId==null?{tab}:{tab,windowId:Number(b.dataset.windowId),generation:state.scene.generation});
     if(model!=null){
       selected=[automatic,local,...models].find(m=>m.id===model);
       persist();
@@ -356,6 +389,12 @@ ${pxText("历史记录 · {0}",item.stamp)}`:""),
     const list=row?.parentNode===$("#evidence")?records:turns;
     const item=row&&list.find(r=>r.row===row);
     switch(op){
+      case "query-stdio":
+        menu.hidden=false;
+        action("models").setAttribute("aria-expanded","true");
+        loading=true;
+        modelMenu();
+        return post("models",{queryStdio:true});
       case "models":case "context":
         if(old===op)return;
         menu.hidden=false;
@@ -470,6 +509,7 @@ ${pxText("历史记录 · {0}",item.stamp)}`:""),
       case "evidence":return record(data.text,data.windowId,false,null,data.rtos,data.peripheral,data.parts,data.interval);
       case "showSnapshot":return snapshot();
       case "providerRemoved":
+        if(data.prefix.startsWith("acp:stdio:"))canQuery=false;
         models=models.filter(m=>!m.id.startsWith(data.prefix));
         if(selected.id.startsWith(data.prefix)){
           selected=local;
@@ -480,10 +520,16 @@ ${pxText("历史记录 · {0}",item.stamp)}`:""),
         return;
       case "models":
         models=data.models||[];
+        canQuery=!!data.canQuery;
         modelError=data.error||"";
         loading=false;
         if(!menu.hidden&&menu.dataset.mode==="models")modelMenu();
         return;
+      case "modelCapture":
+        if(!pending||pending.id!==data.id)return;
+        pending.capturing=data.done?null:data.operation;
+        if(data.done)appendMeasurement(pending,data);
+        return renderTurn(pending);
       case "modelDelta":
         if(!pending||pending.id!==data.id)return;
         pending.reply+=data.text;
@@ -494,7 +540,8 @@ ${pxText("历史记录 · {0}",item.stamp)}`:""),
         pending=null;
         turn.error=data.error;
         turn.cancelled=data.cancelled;
-        if(data.model)turn.model=data.model;
+        turn.resolvedId=data.resolvedId;
+        if(data.model)turn.model=[data.provider,data.model,data.unreported?pxText("未报告模型 ID"):""].filter(Boolean).join(" · ");
         renderTurn(turn);
         status();
         return;

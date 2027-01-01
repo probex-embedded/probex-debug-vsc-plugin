@@ -934,12 +934,7 @@ class HardwareAdapter {
       // Do not retarget an existing timer. An explicitly saved window stays pinned.
       this.live.stopSample();
       if(this.session.phase==="attached" && !this.live.observing)clearTimeout(this.timer);
-      const d=this.live.data;
-      d.sampleVariables=t.sampleVariables=t.summary.sampleVariables=channels;
-      d.sampling=channelPlan(t);
-      d.signalRevision=(d.signalRevision??0)+1;
-      d.capture=null;
-      d.error="";
+      this.live.selectChannels(channels,channelPlan({...t,sampleVariables:channels}));
       this.onChange(this,"instruments");
       return true;
     });
