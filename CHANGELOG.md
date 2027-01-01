@@ -7,6 +7,7 @@
 - Choose a VS Code model or an ACP agent in Debug Notes. Review the provider before sharing measurements.
 - Select HPM XPI Flash acceleration by bank geometry and ILM mapping.
 - Open Run and Debug by default in the motor demo.
+- Show HPMicro first in the device vendor picker. Other vendors keep their alphabetical order.
 
 ## 简体中文
 
@@ -15,6 +16,7 @@
 - 在调试记录中选择 VS Code 模型或 ACP 代理。分享测量数据前请确认提供方。
 - 根据 Flash 存储区布局和 ILM 映射选择 HPM XPI 编程加速方式。
 - 电机演示工程默认打开「运行和调试」侧栏。
+- 设备厂商列表将 HPMicro 置顶，其余厂商保持原有排序。
 
 ---
 

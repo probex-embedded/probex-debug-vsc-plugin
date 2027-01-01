@@ -51,7 +51,9 @@ function targetIndex(){
   return index;
 }
 function targetVendors(){
-  return [...new Set(targetIndex().map(r=>r.vendor))].sort((a,b)=>a.localeCompare(b));
+  const vendors=new Set(targetIndex().map(r=>r.vendor));
+  const first=vendors.delete("HPMicro")?["HPMicro"]:[];
+  return first.concat([...vendors].sort((a,b)=>a.localeCompare(b)));
 }
 function vendorTargets(vendor){
   const rows=targetIndex().filter(r=>r.vendor===vendor);

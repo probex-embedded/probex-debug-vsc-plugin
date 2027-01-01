@@ -2,7 +2,7 @@
 "use strict";
 const {test}=require("node:test");
 const assert=require("node:assert/strict");
-const {searchTargets,findTarget,boardMemoryMap,capabilities}=require("../native/catalog.cjs");
+const {targetVendors,searchTargets,findTarget,boardMemoryMap,capabilities}=require("../native/catalog.cjs");
 const {createBoard}=require("../native/drivers.cjs");
 const {resolveDevice}=require("../native/devices.cjs");
 const {coverage}=require("../scripts/bundle-catalog.cjs");
@@ -15,6 +15,14 @@ function named(name){
   assert.equal(hit.name,name);
   return findTarget(hit.id);
 }
+
+test("厂商选择器将 HPMicro 置顶，其余厂商去重并保持原排序",()=>{
+  const [first,...others]=targetVendors();
+  assert.equal(first,"HPMicro");
+  assert(!others.includes(first));
+  assert(others.includes("STMicroelectronics"));
+  assert.deepEqual(others,[...new Set(others)].sort((a,b)=>a.localeCompare(b)));
+});
 
 test("按芯片、板名、厂商和内核检索，保留同名料号的目录身份",()=>{
   const a=searchTargets("CY8C624ABZI-S2D44").rows.filter(d=>!d.name);
