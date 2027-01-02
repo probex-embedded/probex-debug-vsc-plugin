@@ -9,7 +9,19 @@ window.liveTools = (() => {
   const symbols = new Map();
   let addressEntries=[];
   let width,selection,origin,priorRam,ram,fixedRam,changes,pendingPage,littleEndian,float32;
-  let follow,filter,tx,errorsOnly;
+  let follow,filter,tx,errorsOnly,position;
+  function saveRtt(){
+    const log=$("#rttLog");
+    const top=log?.getBoundingClientRect().top;
+    const anchor=log && !follow && [...log.children].find(row=>row.getBoundingClientRect().bottom>top);
+    return {follow,filter,tx,errorsOnly,newline,pendingTx,txSeq,position:{
+      selected:log?.querySelector(".selected")?.key,top:log?.scrollTop,
+      key:anchor?.key,offset:anchor?anchor.getBoundingClientRect().top-top:0
+    }};
+  }
+  function restoreRtt(saved){
+    if(saved)({follow,filter,tx,errorsOnly,newline,pendingTx,txSeq,position}=saved);
+  }
   let newline="lf",pendingTx,txSeq=0;
   const eol=()=>({none:"",lf:"\n",crlf:"\r\n",cr:"\r"})[newline];
   function reset(){
@@ -17,7 +29,7 @@ window.liveTools = (() => {
     window.registerTools.reset();
     symbols.clear();addressEntries=[];
     width=4;littleEndian=true;float32=false;selection=origin=priorRam=ram=fixedRam=pendingPage=null;changes=[];
-    follow=true;errorsOnly=false;filter=tx="";
+    position=null;follow=true;errorsOnly=false;filter=tx="";
   }
   reset();
   const bookmarkKey=()=>JSON.stringify([activeTarget.board,activeTarget.coreId,activeTarget.image?.name]);
@@ -254,6 +266,9 @@ window.liveTools = (() => {
           open.delete(key);
         }
       }
+      // A send without a newline is still a distinct terminal command.
+      // Only receive chunks can span successive messages.
+      if(dir==="tx")open.delete(key);
     }
     return lines;
   }
@@ -378,6 +393,8 @@ window.liveTools = (() => {
       ...(p.peripheralReads?[[pxText("外设"),pxText("精确读取"),p.peripheralReads+pxText(" 个寄存器")]]:[]),
       ["SEGGER RTT",rtt.peek?pxText("只读预览"):rtt.ready?pxText("终端"):pxText("控制块"),rtt.ready?
         pxText("接收 {0} B · 发送 {1} B",rtt.rx,rtt.tx):pxText.value(rtt,"status")],
+      ...(p.boundaries && capture?[[pxText("跨窗间隔"),p.scopeSlots?"GPTMR":"Δt",
+        pxText("最大 {0} µs · 超差 {1}/{2}",p.boundaries.maxUs.toFixed(2),p.boundaries.gaps,p.boundaries.count)]]:[]),
       [pxText("周期采样"),(capture?.command?capture.command+" · ":"")+sampleVariables.length+pxText(" 个通道"),capture?
         p.captures+pxText(" 窗 · ")+p.samples+pxText(" 组 · ")+(capture.hz??"—")+pxText(" Hz · 迟到 ")+p.lateFrames+pxText(" 帧"):
         sampleVariables.length?pxText("未采集"):activeTarget.sampleCandidateCount===0?pxText("当前 ELF 中没有可采样的变量"):pxText("未选择通道")]
@@ -551,6 +568,18 @@ window.liveTools = (() => {
       $("#rttFilter").oninput=e=>{filter=e.target.value;updateRtt(state.instruments.rtt)};
       $("#rttErrors").onclick=()=>{errorsOnly=!errorsOnly;updateRtt(state.instruments.rtt)};
       const log=$("#rttLog");
+      if(position){
+        const rows=[...log.children];
+        const selected=rows.find(row=>row.key===position.selected);
+        if(selected){
+          selected.classList.add("selected");
+          $('[data-action="rtt-cite"]').hidden=false;
+        }
+        const anchor=rows.find(row=>row.key===position.key);
+        if(!follow)log.scrollTop=anchor?
+          log.scrollTop+anchor.getBoundingClientRect().top-log.getBoundingClientRect().top-position.offset:position.top??0;
+        position=null;
+      }
       const freeze=()=>{follow=$("#rttFollow").checked=false};
       log.onwheel=e=>{if(e.deltaY<0 && log.scrollHeight>log.clientHeight)freeze()};
       log.onscroll=()=>{if(follow && log.scrollTop+log.clientHeight<log.scrollHeight-8)freeze()};
@@ -568,5 +597,5 @@ window.liveTools = (() => {
       };
     }else if($("#regSearch"))window.registerTools.mount();
   }
-  return {render,update,action,mount,reset,memorySymbols,openAddress};
+  return {render,update,action,mount,reset,saveRtt,restoreRtt,memorySymbols,openAddress};
 })();

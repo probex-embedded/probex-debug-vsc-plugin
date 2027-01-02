@@ -667,7 +667,26 @@ function createLiveScope(archive=false){
     if(changed){if(tab==="scope")draw();else table()}
   }
   function dispose(){observer.disconnect();drag=null;root=null}
-  return {render,mount,dispose,update,remember,recall};
+  function save(){
+    return {generation,revision,rate,count,trigger,relative,splitScale,hidden:[...hidden],
+      frozen,reference,frame:frozen?frame:null,a,b,first,last,manual,scaleKey,scales:[...scales]};
+  }
+  function restore(info,saved){
+    remember(info);
+    if(!saved || saved.generation!==generation || saved.revision!==revision)return;
+    const byId=new Map([...(saved.frames??[]),...frames].map(f=>[f.id,f]));
+    frames=[...byId.values()].sort((x,y)=>x.id-y.id).slice(-keep);
+    ({rate,count,trigger,relative,splitScale,frozen,a,b,first,last,manual,scaleKey}=saved);
+    hidden=new Set(saved.hidden);
+    scales.clear();
+    for(const [key,value] of saved.scales)scales.set(key,value);
+    reference=byId.get(saved.reference?.id)??saved.reference;
+    frame=frozen?(byId.get(saved.frame?.id)??saved.frame):frames.at(-1);
+    rows=frame?.rows??[];
+    if(first==null || last>=rows.length || last<first)fit();
+    else if(rows.length)align();
+  }
+  return {render,mount,dispose,update,remember,recall,save,restore};
 }
 if(typeof window!=="undefined")window.liveScope=createLiveScope();
 if(typeof module!=="undefined")module.exports={needsLanes,scopeOptions};

@@ -18,6 +18,22 @@ let tab = host.getState()?.tab;
 if(tab==="tasks")tab="rtos";
 if (!Object.hasOwn(tabs,tab)) tab = "scope";
 let inlineAI=false;
+let floatingTab,openTools=[];
+const toolKey=()=>waveTab()?"scope":tab;
+const elsewhere=()=>!floatingTab && openTools.includes(toolKey());
+const preferences=()=>toolKey()==="scope"?window.liveScope.save():window.liveTools.saveRtt();
+function restoreTool(key,prefs){
+  if(key==="scope")window.liveScope.restore(state.instruments,prefs);
+  if(key==="rtt")window.liveTools.restoreRtt(prefs);
+}
+// The native window close button has no webview callback before disposal.
+// Checkpoint UI interactions, never the incoming sample stream.
+function checkpoint(event){
+  if(!floatingTab || !state || event.type==="scroll" && (event.target.id!=="rttLog" || $("#rttFollow")?.checked))return;
+  window.sendLive({type:"checkpoint",prefs:preferences()});
+}
+for(const event of ["click","input","change","submit","pointerup","wheel","keyup","scroll"])
+  document.addEventListener(event,checkpoint,event==="scroll");
 let messages = [], evidence = [], draft = "", current, previous, lastPause;
 window.sendLive=msg=>{
   if(current?.hardware && !activeTarget?.archived)host.postMessage({...msg,generation:state.scene.generation});
@@ -276,12 +292,21 @@ function renderPanel(){
   if(!current.hardware)delete available.watch;
   if(!current.hardware || !state.instruments?.rtos)delete available.rtos;
   if(!Object.hasOwn(available,tab))tab=current.local?"ai":"scope";
-  panel.innerHTML=`<div class="panel-head"><div class="panel-tabs">${Object.keys(available).map(instrumentTab).join("")}</div>
+  const detachable=current.hardware && ["scope","rtt"].includes(tab);
+  const control=floatingTab?["dockTool","PanelBottom",pxText("重新停靠")]:
+    elsewhere()?["focusTool","ExternalLink",pxText("定位窗口")]:["floatTool","ExternalLink",pxText("独立窗口")];
+  panel.innerHTML=`<div class="panel-head"><div class="panel-tabs">${floatingTab?instrumentTab(tab):Object.keys(available).map(instrumentTab).join("")}</div>
+    ${detachable?`<button class="float-tool" data-action="${control[0]}" title="${control[2]}">${icon(control[1],14)} ${control[2]}</button>`:""}
     <span class="context-label">${esc([current.probe,activeTarget.core,activeTarget.access].filter(Boolean).join(" · "))}</span>
     <button class="snapshot" data-action="snapshot" title="${pxText("查看调试数据")}"></button>
   </div><div id="panel-content"></div>`;
   updateStatus();
   const content=$("#panel-content");
+  if(elsewhere()){
+    content.innerHTML=`<div class="idle"><b>${tabs[toolKey()][1]} · ${pxText("已在独立窗口中显示")}</b>
+      <button class="primary" data-action="dockTool">${pxText("重新停靠")}</button></div>`;
+    return;
+  }
   if(tab==="details"){
     content.innerHTML=window.registerDetails.render();
     window.registerDetails.mount();
@@ -322,7 +347,15 @@ function showTab(next){
   renderPanel();
 }
 window.addEventListener("message",({data})=>{
-  if(data.type==="peripheralDetail"){
+  if(data.type==="layout"){
+    if(!state || floatingTab || data.generation!==state.scene.generation)return;
+    const prior=elsewhere();
+    openTools=data.open;
+    if(data.dock){
+      restoreTool(data.dock,data.prefs);
+      showTab(data.dock);
+    }else if(prior!==elsewhere())renderPanel();
+  }else if(data.type==="peripheralDetail"){
     if(state?.scene.generation===data.generation)window.registerDetails.peripheral(data);
   }else if(data.type==="memoryPage"){
     if(!current?.hardware || data.generation!==state.scene.generation || data.identity!==state.identity)return;
@@ -342,15 +375,17 @@ window.addEventListener("message",({data})=>{
     state.instruments=data.instruments;
     state.snapshot=data.snapshot;
     current.instruments=data.instruments;
+    if(elsewhere())return window.liveScope.remember(data.instruments);
     if(channelsChanged && waveTab())renderPanel();
     else if(waveTab())window.liveScope.update(data.instruments,session.scene.phase);
     else {
-      window.liveScope.remember(data.instruments);
+      if(floatingTab!=="rtt")window.liveScope.remember(data.instruments);
       if(tab==="watch")window.monitorTools.update(data.instruments);
       else if(tab==="rtos")window.rtosTools.update(data.instruments);
       else if(tab!=="ai")window.liveTools.update(data.instruments);
     }
   }else if(data.type==="end"){
+    openTools=[];
     historyFrame=undefined;
     activeTarget=session=state=null;
     messages=[];draft="";evidence=[];current=previous=lastPause=null;
@@ -372,11 +407,17 @@ window.addEventListener("message",({data})=>{
       lastPause=next;
     }
     state=data;activeTarget=data.target;
-    if(changed && current.hardware && !activeTarget.archived)window.sendLive({type:"memorySymbols"});
+    if(data.open)openTools=data.open;
+    if(changed && data.floatingTab){
+      tab=floatingTab=data.floatingTab;
+      restoreTool(tab,data.prefs);
+    }
+    if(changed && !floatingTab && current.hardware && !activeTarget.archived)window.sendLive({type:"memorySymbols"});
     session={scene:data.scene,generation:data.scene.generation};
     if(!current.local&&!current.hardware)window.inspectPanel.observe(data.scene);
     if(current.hardware && !changed){
       updateStatus();
+      if(elsewhere())return window.liveScope.remember(data.instruments);
       if(waveTab()){window.liveScope.update(data.instruments,data.scene.phase);return}
       if(tab==="watch"){window.monitorTools.update(data.instruments);return}
       if(tab==="rtos"){window.rtosTools.update(data.instruments);return}
@@ -428,6 +469,8 @@ document.addEventListener("click",e=>{
   if(!button){if(e.target===$("#dialog"))closeModal();return}
   const {action,value,file,line,identity}=button.dataset;
   switch(action){
+    case "focusTool":case "dockTool":case "floatTool":
+      return window.sendLive({type:action,tab:toolKey(),prefs:elsewhere()?undefined:preferences()});
     case "chat-prompt":{
       const question=draft.trim() || (current.local?pxText("解释当前 ELF 指令与源码映射。"):pxText("对比当前和上一次停机，结合源码与汇编解释原因和下一步。"));
       const input=evidence.length?`

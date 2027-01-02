@@ -1,0 +1,51 @@
+--- a/crates/probex-mcp/src/tools/flash_monitor.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor.rs
+@@ -117,6 +117,7 @@
+                     "sample_count": { "type": "integer", "default": 64 },
+                     "scope_stream": {"type":"boolean"},
+                     "scope_stop": {"type":"boolean"},
++                    "scope_tail": {"type":"boolean","description":"Include collected RISC-V frames on explicit scope stop."},
+                     "scope_rtt": {"type":"object","required":["control_addr","channel"],
+                         "properties":{"control_addr":{"type":"integer"},"channel":{"type":"integer"},"monitor":{"type":"boolean"},"memory_only":{"type":"boolean"},"reads":{"type":"array","items":{"type":"object","required":["address","bytes"],"properties":{"address":{"type":"integer"},"bytes":{"type":"integer"}}}}}},
+                     "samples_per_frame": { "type": "integer", "default": 0 },
+--- a/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
+@@ -76,6 +76,9 @@
+     }
+-
++
+     if args["scope_stop"] == true {
++        if args["scope_tail"] == true && matches!(arch, TargetArch::Riscv) {
++            return super::scope::drain(ctx, session_id);
++        }
+         let rtt = super::scope::finish(ctx)?;
+         return Ok(json!({"session_id":sid,"arch":arch,"scope_rtt":parse::encode_base64(&rtt),"captured_sets":0,"achieved_hz":0,"samples":[]}));
+     }
+--- a/crates/probex-mcp/src/tools/flash_monitor/scope.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/scope.rs
+@@ -244,6 +244,25 @@
+             buffer,
+         });
+     }
++    batch(ctx, session, period, arch, started)
++}
++
++// Join before taking the final batch. The transport may deliver more validated
++// frames between the last host poll, the CANCEL request and its acknowledgement.
++pub(super) fn drain(ctx: &mut McpContext, session: SessionId) -> Result<Value, ToolError> {
++    let period = match ctx.scope.as_ref().map(|s| &s.key) {
++        Some((owner, _, period, Route::Rv(..))) if *owner == session => *period,
++        _ => return Err(error("No matching RISC-V capture to drain")),
++    };
++    let result = ctx.scope.as_mut().unwrap().close()
++        .and_then(|_| batch(ctx, session, period, "riscv", false));
++    ctx.scope.take();
++    result
++}
++
++fn batch(ctx: &mut McpContext, session: SessionId, period: u32, arch: &str, started: bool)
++    -> Result<Value, ToolError>
++{
+     let scope = ctx.scope.as_ref().unwrap();
+     let (bytes, frames, first, origin, first_origin, hz, rtt, halted, breaks, memory, legacy_end) = {
+         let mut b = scope

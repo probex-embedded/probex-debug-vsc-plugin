@@ -1,7 +1,7 @@
 ENTRY(_start)
 MEMORY {
   ILM (rx) : ORIGIN = 0, LENGTH = 256K
-  DLM (rw) : ORIGIN = 0x200000, LENGTH = 256K
+  DLM (rw) : ORIGIN = 0x200000, LENGTH = DEFINED(__dlm_size) ? __dlm_size : 256K
 }
 SECTIONS {
   .start : { KEEP(*(.start)) } > ILM

@@ -1,4 +1,4 @@
-# ProbeX Debug 0.1.4 · 使用指南 / User guide
+# ProbeX Debug 0.1.5 · 使用指南 / User guide
 
 **AI 实时诊断 / AI live diagnostics**　启动硬件调试并加载匹配的 ELF，保持程序运行、示波器空闲，在主 Chat 中用支持工具的模型提问 `#probeXLive 这台电机现在有什么异常？`。在 **输出 → ProbeX Live** 查看核验稿。使用前确认数据可发送给模型提供方。
 
@@ -26,10 +26,10 @@ Open Run and Debug to inspect Variables at a breakpoint. With a target selected,
 
 | 主机 / Host | VSIX | 选择与准备 / Requirements |
 | --- | --- | --- |
-| Windows x64 | `probex-debug-0.1.4-win32-x64.vsix` | WinUSB |
-| Linux x64 | `probex-debug-0.1.4-linux-x64.vsix` | 当前用户需有探针访问权限 / USB device permissions |
-| macOS Apple Silicon | `probex-debug-0.1.4-darwin-arm64.vsix` | VS Code arm64 |
-| macOS Intel | `probex-debug-0.1.4-darwin-x64.vsix` | VS Code x64 |
+| Windows x64 | `probex-debug-0.1.5-win32-x64.vsix` | WinUSB |
+| Linux x64 | `probex-debug-0.1.5-linux-x64.vsix` | 当前用户需有探针访问权限 / USB device permissions |
+| macOS Apple Silicon | `probex-debug-0.1.5-darwin-arm64.vsix` | VS Code arm64 |
+| macOS Intel | `probex-debug-0.1.5-darwin-x64.vsix` | VS Code x64 |
 
 在 Mac 上运行 `code --version` 查看最后一行架构。若 Apple Silicon 上运行的是 Rosetta 下的 Intel 版 VS Code，请选择 x64。没有安装 code 命令时，可在“关于 Visual Studio Code”中查看架构，直接用菜单安装。
 
@@ -37,32 +37,32 @@ On Mac, check the last line of `code --version` or open **About Visual Studio Co
 
 1. 先结束已有调试会话。如果已安装旧 ID 的版本，请先按下方升级说明停用它。按 Ctrl+Shift+X（macOS 使用 ⇧⌘X），在扩展视图的「…」菜单选择「从 VSIX 安装…」，打开对应文件。按 VS Code 提示重新加载窗口。
 2. 如果已经装过同版本体验包，在安装包目录运行下方对应命令覆盖安装。若未配置 code 命令，可使用上面的菜单。
-3. 在扩展视图搜索 `@id:ProbeXEmbedded.probex-debug`，确认已启用且版本为 0.1.4。打开工程，按 F1 搜索 ProbeX。只想浏览源码时可以离线打开 ELF，无需连接开发板。
+3. 在扩展视图搜索 `@id:ProbeXEmbedded.probex-debug`，确认已启用且版本为 0.1.5。打开工程，按 F1 搜索 ProbeX。只想浏览源码时可以离线打开 ELF，无需连接开发板。
 
 Use VS Code desktop 1.85 or newer. End active debug sessions, then open **Extensions → … → Install from VSIX…**. Select the file for your host and reload if prompted. To replace a build with the same version, run the matching command from the download folder.
 
 **Windows x64**
 
 ```powershell
-code --install-extension .\probex-debug-0.1.4-win32-x64.vsix --force
+code --install-extension .\probex-debug-0.1.5-win32-x64.vsix --force
 ```
 
 **Linux x64**
 
 ```sh
-code --install-extension ./probex-debug-0.1.4-linux-x64.vsix --force
+code --install-extension ./probex-debug-0.1.5-linux-x64.vsix --force
 ```
 
 **macOS Apple Silicon (arm64)**
 
 ```sh
-code --install-extension ./probex-debug-0.1.4-darwin-arm64.vsix --force
+code --install-extension ./probex-debug-0.1.5-darwin-arm64.vsix --force
 ```
 
 **macOS Intel (x64)**
 
 ```sh
-code --install-extension ./probex-debug-0.1.4-darwin-x64.vsix --force
+code --install-extension ./probex-debug-0.1.5-darwin-x64.vsix --force
 ```
 
 安装包已包含 ProbeX 调试运行时、SWO 接收程序和 Insight ELF/DWARF 引擎。无需另装 GDB、GDB Server、ProbeX Insight 或 Node.js。编译工程仍需工程自己的工具链。
@@ -143,8 +143,26 @@ if (px) context.subscriptions.push(px.registerProjectProvider({
 
 - **探针加速 / Probe acceleration**　兼容固件可批量处理断点。示波器使用探针时钟记录采样时间。Compatible firmware batches breakpoint operations and timestamps waveform samples on the probe.
 - **实时观测 / Live observation**　从底部 ProbeX 面板选择示波器、周期采样、内存或 RTT。Open Oscilloscope, Periodic Sampling, Memory or SEGGER RTT in the ProbeX panel.
+- **独立窗口**　在硬件调试时，从示波器和 SEGGER RTT 分别点 **独立窗口**，可同时查看源码、波形和日志。点 **重新停靠** 或关闭对应窗口即可回到底部面板。切换沿用当前调试连接，不重启采集。
+- **Independent windows** — In a hardware session, choose **Open in New Window** on Oscilloscope or SEGGER RTT. Use both alongside the source editor. Choose **Dock** or close the tool window to return it to the ProbeX panel. Moving a tool reuses the session and leaves acquisition running.
 - **RTOS**　固件通过 RTT 输出 SystemView 事件时，打开时间线 → 实时采集，默认滚动显示最近 1 秒，无需保存文件。冻结视窗后可拖动 A/B 游标分析任务和中断。需要回放时选择录制。With SystemView over RTT, select Timeline → Live capture for a rolling one-second view without saving a file. Freeze the view to measure an interval with A/B cursors. Choose Record for replay.
 - **AI**　可选用 VS Code 模型或 ACP 智能体分析选定的停机现场或时间区间。Review the selected stop or interval before sharing with a VS Code model or ACP agent. Offline debugging needs no AI account.
+
+**多屏调试 / Multiple displays**
+
+1. 先在示波器开始连续采集，再点 **独立窗口**，将窗口拖到副屏。底部面板可以继续查看 RTT、内存或连接诊断。RTT 也可以单独拆出。若 VS Code 不支持自动移入新窗口，工具会留在独立编辑器标签页中。
+2. 在原面板点 **定位窗口** 回到副窗。在副窗或原面板点 **重新停靠**。仅冻结显示时，点击 **回到最新** 即可看到后台采集的新窗。保留的内容包括同一通道配置下的参考波形、冻结帧、游标、缩放和 RTT 筛选、草稿与换行符。
+3. 结束会话时副窗关闭。切换窗口不会发送采集控制指令。硬件采样窗之间的间隔取决于探针固件、通道和总线调度。发送 RTT 指令可能占用调试链路。
+
+Move either tool to a second display and use **Focus Window** in the original panel to find it. Hosts without automatic window movement keep an editor tab. Docking preserves the reference trace, frozen frame, cursors, zoom and RTT filter, draft and line ending. Ending the session closes its tool windows. Probe timing and RTT traffic can cause gaps between acquisition windows independently of display changes.
+
+**PX ETH 连续采样实验 / Timed sampling on PX ETH**
+
+Linux x64 上，配套实验固件通过同一条 USB 调试连接，在探针定时器的采样点之间处理状态查询和 RTT。验证配置为 HPM5100EVK（HPM5151）、JTAG 20 MHz、DLM 内最多八个相邻且按字对齐的 32 位变量、每秒 5,000 组、RTT 上下行各一条通道且终端已启动。5 kHz 和 4 kHz 下通道需合并为一个连续内存段。2 kHz 下可使用最多三个内存段。关闭其它实时内存、跟踪和监视任务。进入连接诊断查看 **跨窗间隔**，GPTMR 表示启用此模式。5 kHz 时相邻窗口的首末点应相隔 200 µs，偏差超过 10% 计为超差。计时点为探针发起一组读取的时刻，同一组内各通道依次读取。变量更新快时，不能假设各通道是同一个目标控制周期的原子快照。
+
+实验固件 w075edf 一次下行最多提交 63 字节（按 UTF-8 计，含换行），还受目标通道容量减一的限制。64 字节通道发送满长消息时选 **不换行**。上版 w0a71df 保留单通道、16 字节上限。插件收到探针确认写指针已提交才记为发送，指令执行结果需核对目标回显。更长的发送、旧固件和其他配置仍可能停采再启动。接收带宽有限，探针队列满或采样超时会报错。插件不会自动更新固件。
+
+On Linux x64 the experimental PX ETH firmware w075edf interleaves RTT and status queries with an eight-channel HPM5151 watch over USB at 5,000 groups per second. Use 20 MHz JTAG, up to eight adjacent aligned DLM words and a running RTT terminal with one up and one down channel. At 4 or 5 kHz use a single memory span. At 2 kHz use up to three spans. Disable other live readers. **Window boundaries** shows GPTMR and counts deviations beyond ±10% of the nominal interval. The probe timestamps each group before reading its channels in sequence. Writes up to 63 UTF-8 bytes including line endings can stay in the stream, limited to ring capacity minus one. Firmware w0a71df supports one word and 16 bytes. Check the target echo for command execution. Longer writes and other configurations may interrupt sampling. No automatic firmware update.
 
 点调试记录输入框下方的模型名选择提供方。**VS Code · 自动** 优先使用支持工具调用的原生模型。也可在 VS Code 主 Chat 中用 `#probeXLive` 让当前模型测量并逐条校验波形结论，在 **输出 → ProbeX Live** 核对报告。用 `#probeX` 读取缓存。使用 stdio 代理时，点 **查询 ACP 模型** 可选择代理报告的具体模型。回答上方显示本轮模型，悬停查看 ID。详见[模型选择](acp.md)。
 

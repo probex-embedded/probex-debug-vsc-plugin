@@ -800,3 +800,176 @@ test("Chat returns an auditable rate adjustment and rejects unknown fields befor
   assert.equal(frame.adjustment.requestedHz,9999);
   assert.equal(calls,1);
 });
+
+test("explicit RTT handoff releases the last physical samples, without padding or joining epochs",()=>{
+  const {streamWindows}=require("../native/acquisition.cjs");
+  const win={bytes:4,count:4,rate:5000};
+  const feed=(first,n,origin,final=false)=>{
+    const bytes=Buffer.alloc(12*n);
+    for(let i=0;i<n;i++)bytes.writeBigUInt64LE(BigInt(origin+(first+i)*200),i*12);
+    return [...streamWindows({started:first===0,scope_data:bytes.toString("base64"),captured_sets:n,
+      probe_cpu_hz:1e6,first_set:first,origin,frame_sets:[n]},win,final)];
+  };
+  assert.deepEqual(feed(0,2,180),[]);
+  const last=feed(2,5,180,true);
+  assert.deepEqual(last.map(w=>w.captured_sets),[4,3]);
+  assert.equal(last[1].samples.at(-1).cycles,1380);
+  assert.equal(feed(0,4,5500)[0].samples[0].cycles,5500);
+});
+
+test("timed RTT writes stay on the producer and a lost receipt never repeats a write", async()=>{
+  const calls=[];
+  const a=fixture(async(tool,args)=>{
+    calls.push([tool,args]);
+    throw Error("unconfirmed");
+  },{samples:ramSignals});
+  const {live}=a;
+  a.session.phase="running";
+  a.target.rvSampling={periodic:true,slots:true};
+  Object.assign(live.data.rtt,{ready:true,down:64,maxWrite:63,downChannel:0});
+  live.window={producer:true,slots:true,continuous:true};
+  await assert.rejects(live.handle({type:"sendRtt",generation:7,text:"2\n",id:4}),/unconfirmed/);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0][0],"rtt");
+  assert.equal(calls[0][1].scope_write,true);
+  assert.equal(live.window.producer,true);
+  assert.deepEqual(live.data.rtt.ack,{id:4,accepted:0});
+  await assert.rejects(live.handle({type:"sendRtt",generation:7,text:"",id:5}));
+  assert.equal(calls.length,1);
+});
+
+test("slot selection requires a supported live route and writes without a second transaction",async()=>{
+  const calls=[];
+  const a=fixture(async(name,args)=>{
+    calls.push({name,args});
+    return {confirmed_bytes:3,channel:0};
+  },{samples:ramSignals});
+  const {live,target}=a;
+  a.session.phase="running";
+  target.clock=20;
+  target.rvSampling={periodic:true,slots:true};
+  Object.assign(live.data.rtt,{ready:true,streaming:true,up:256,down:64,maxWrite:63,upChannel:0,downChannel:0,
+    channels:{up:[{index:0}],down:[{index:0}]}});
+  live.window={producer:true,continuous:true,rate:5000,bytes:4,regions:[{address:0x200020}]};
+  assert.equal(live.timedSlots,true);
+  target.rvSampling.slots=false;
+  assert.equal(live.timedSlots,false);
+  target.rvSampling.slots=true;
+  live.window.rate=10000;
+  assert.equal(live.timedSlots,false);
+  live.window.rate=5000;
+  live.window.slots=live.timedSlots;
+  await live.handle({type:"sendRtt",generation:7,text:"2\r\n",id:8});
+  assert.deepEqual(calls.map(c=>[c.name,c.args.scope_write]),[["rtt",true]]);
+  assert.deepEqual(live.data.rtt.ack,{id:8,accepted:3});
+  assert.equal(live.window.producer,true);
+});
+
+test("cross-window metrics count physical gaps even with no late frame",async()=>{
+  const {live}=fixture(undefined,{samples:ramSignals});
+  const w=live.window={...options,continuous:true};
+  live.data.stream=true;
+  for(const offset of [0,6400,12800+56000]){
+    const data=raw();
+    for(const sample of data.samples)sample.cycles+=360*offset;
+    await live.publishWindow(w,data);
+  }
+  assert.deepEqual(live.data.protocol.boundaries,{count:2,maxUs:56100,gaps:1});
+});
+
+test("wide timed slots require the new capability, cover every RAM span and count UTF-8 bytes",async()=>{
+  const writes=[];
+  const a=fixture(async(name,args)=>{
+    assert.equal(name,"rtt");
+    assert.equal(args.scope_write,true);
+    const payload=Buffer.from(args.data_base64,"base64");
+    writes.push(payload);
+    return {accepted_bytes:writes.length===1?0:payload.length,channel:0};
+  },{samples:ramSignals});
+  const {live,target}=a;
+  a.session.phase="running";
+  target.clock=20;
+  target.rvSampling={periodic:true,slots:true};
+  Object.assign(live.data.rtt,{ready:true,streaming:true,up:256,down:64,maxWrite:63,upChannel:0,downChannel:0,
+    channels:{up:[{index:0}],down:[{index:0}]}});
+  const first={address:0x20006c,length:32};
+  const w=live.window={producer:true,continuous:true,rate:5000,bytes:32,regions:[first]};
+  assert.equal(live.timedSlots,false);
+  target.rvSampling.wideSlots=true;
+  assert.equal(live.timedSlots,true);
+  w.bytes=36;
+  assert.equal(live.timedSlots,false);
+  w.bytes=32;
+  w.regions=[{...first,length:16},{address:0x21fff4,length:16}];
+  assert.equal(live.timedSlots,false);
+  w.regions[1].address=0x21fff0;
+  assert.equal(live.timedSlots,false);
+  w.rate=2000;
+  assert.equal(live.timedSlots,true);
+  w.regions.push({address:0x200100,length:4},{address:0x200200,length:4});
+  assert.equal(live.timedSlots,false);
+  w.rate=5000;
+  w.regions=[first];
+  w.slots=live.timedSlots;
+  const text="电".repeat(20)+"2\r\n";
+  const send=(text,id)=>live.handle({type:"sendRtt",generation:7,channel:0,text,id});
+  await assert.rejects(send(text+"!",1),/63/);
+  assert.equal(writes.length,0);
+  await assert.rejects(send(text,2),/0\/63/);
+  assert.deepEqual(live.data.rtt.ack,{id:2,accepted:0});
+  assert.equal(writes.length,1);
+  await send(text,3);
+  assert.deepEqual(live.data.rtt.ack,{id:3,accepted:63});
+  assert.deepEqual(writes,[Buffer.from(text),Buffer.from(text)]);
+  assert.equal(w.producer,true);
+});
+
+test("8-channel capture preserves all words across frame boundaries and rejects a delayed set",()=>{
+  const {streamWindows}=require("../native/acquisition.cjs");
+  const record=Buffer.alloc(40*6);
+  for(let row=0;row<6;row++){
+    record.writeBigUInt64LE(BigInt(10+row*200),row*40);
+    for(let col=0;col<8;col++)record.writeUInt32LE(row*8+col,row*40+8+col*4);
+  }
+  const config=()=>({rate:5000,count:3,bytes:32,regions:[{length:12},{length:20}]});
+  const frames=(w,first,n)=>[...streamWindows({started:first===0,origin:10,first_set:first,
+    scope_data:record.subarray(first*40,(first+n)*40).toString("base64"),
+    captured_sets:n,probe_cpu_hz:1e6,frame_sets:[n]},w)];
+  const w=config();
+  assert.deepEqual(frames(w,0,2),[]);
+  const data=frames(w,2,4);
+  assert.equal(data.length,2);
+  assert.deepEqual(data[0].samples[2].values,[[16,17,18],[19,20,21,22,23]]);
+  assert.deepEqual(data[1].samples[2].values,[[40,41,42],[43,44,45,46,47]]);
+  record.writeBigUInt64LE(1021n,5*40);
+  assert.throws(()=>frames(config(),0,6),/deadline/);
+});
+
+test("a slow renderer cannot drain a running timed stream, a real halt still yields the port",async()=>{
+  let halted=false,stops=0;
+  const {live}=fixture(async(name,args)=>{
+    assert.equal(name,"periodic_dump");
+    if(args.scope_stop){stops++;return {}}
+    assert.equal(args.scope_slots,true);
+    return {captured_sets:0,probe_cpu_hz:0,scope_data:"",scope_halted:halted};
+  });
+  Object.assign(live.target,{clock:20,rvSampling:{periodic:true,slots:true,wideSlots:true}});
+  Object.assign(live.data.rtt,{address:0x200020,ready:true,streaming:true,up:256,down:64,maxWrite:63,
+    upChannel:0,downChannel:0,channels:{up:[{index:0}],down:[{index:0}]}});
+  live.adapter.session.phase="running";
+  live.window={bytes:32,count:250,rate:5000,continuous:true,regions:[{address:0x20006c,length:32}]};
+  const consume=live.consumeStream.bind(live);
+  live.consumeStream=async(...args)=>{
+    const changed=await consume(...args);
+    live.window.nextStatus=Date.now()-500;
+    return changed;
+  };
+  await live.poll();
+  assert.equal(live.stopPollDue,false);
+  assert.equal(stops,0);
+  assert.equal(live.window.producer,true);
+  halted=true;
+  await live.poll();
+  assert.equal(stops,1);
+  assert.equal(live.stopPollDue,true);
+});

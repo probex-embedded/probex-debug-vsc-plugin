@@ -59,7 +59,7 @@ async function setup(ctx,options) {
   fs.writeFileSync(profile+'/User/settings.json',JSON.stringify({...settings,...options.settings}));
   const review=options.review===true;
   const desktop=process.env.PROBEX_HIL_DESKTOP==="1";
-  const pace=process.env.PROBEX_HIL_PACE==="brisk"?0.55:1;
+  const pace=process.env.PROBEX_HIL_PACE==="live"?0.18:process.env.PROBEX_HIL_PACE==="brisk"?0.55:1;
   const lmTest=!review && process.env.PROBEX_HIL_LM==="1";
   const env={...process.env,PROBEX_HIL_CONTROL:control,PROBEX_HIL_ARTIFACTS:data,
     ...(!review && !desktop && {DBUS_SESSION_BUS_ADDRESS:'unix:path='+scratch+'/isolated-dbus'})};

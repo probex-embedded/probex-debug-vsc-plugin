@@ -68,6 +68,16 @@ class Views {
     this.workspaceState=context.workspaceState;
     this.receive = receive;
     this.pending={};
+    this.floating=new (require("./floating.cjs").FloatingTools)(vscode,(type,tab,onMessage)=>{
+      const title=()=>"ProbeX · "+(tab==="scope"?pxText("示波器"):"SEGGER RTT");
+      const panel=vscode.window.createWebviewPanel(type,title(),vscode.ViewColumn.Active,{retainContextWhenHidden:true});
+      panel.iconPath=vscode.Uri.joinPath(this.root,"native","probex-icon.png");
+      mount(this.root,panel,"tools",onMessage,title);
+      return panel;
+    },msg=>receive("tools",msg),msg=>{
+      if(msg.dock)this.reveal("tools","probex.instruments",msg).catch(e=>vscode.window.showErrorMessage(e.message));
+      else this.send("tools",msg);
+    });
     this.timelines=new Set();
     this.memoryPanels=new Set();
     for(const [kind,id] of Object.entries({tools:"probex.instruments",peripherals:"probex.peripheralRegisters",registers:"probex.registers",ai:"probex.assistant",target:"probex.target"})){
@@ -86,6 +96,7 @@ class Views {
     });
     mount(this.root,view,kind,async msg=>{
       if(this[kind]!==view)return;
+      if(kind==="tools" && ["floatTool","dockTool","focusTool"].includes(msg.type))return this.floating.request(msg);
       if(msg.type==="ready"){
         this[kind+"Ready"]=true;
         await this.receive(kind,msg);
@@ -101,6 +112,7 @@ class Views {
   }
 
   showTools(tab,evidence,recall) {
+    if(this.floating.focus(tab==="sampling"?"scope":tab,recall))return;
     if(tab==="ai")return this.showAI(evidence);
     if(tab==="peripherals")return this.reveal("peripherals","probex.peripheralRegisters",recall);
     if(tab==="registers")return this.reveal("registers","probex.registers");
@@ -256,10 +268,22 @@ class Views {
   }
 
   send(which, message) {
+    if(which==="tools"){
+      // The tools render time, direction, channel and text. Keep per-entry
+      // provenance in the adapter and the AI view instead of serializing
+      // hundreds of repeated session descriptors for every scope frame.
+      const rtt=message.instruments?.rtt;
+      if(message.type==="instruments" && rtt?.entries?.length && message.instruments.stream){
+        const entries=rtt.entries.map(({origin,...row})=>row);
+        message={...message,instruments:{...message.instruments,rtt:{...rtt,entries}}};
+      }
+      this.floating.observe(message);
+      if(message.type==="state")message={...message,open:this.floating.open};
+    }
     if (this[which+"Ready"]) return this[which]?.webview.postMessage(message);
   }
 
-  dispose() { this.asm?.dispose();for(const panel of this.memoryPanels)panel.dispose() }
+  dispose() { this.floating.dispose();this.asm?.dispose();for(const panel of this.memoryPanels)panel.dispose() }
 }
 
 module.exports = { Views };

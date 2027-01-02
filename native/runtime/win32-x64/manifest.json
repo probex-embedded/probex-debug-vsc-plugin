@@ -1,6 +1,6 @@
 {
   "version": "probex-mcp 0.2.1",
-  "sha256": "8f454c91f5fcc6a45c00e1cceeab2087448d72f9cc1ad50a25b9b2b122b4ef7e",
+  "sha256": "09e81776ca988f53d64ab7a3944261ef45f7b482b745a5f44f134e8045c4b65f",
   "needed": [
     "advapi32.dll",
     "api-ms-win-core-synch-l1-2-0.dll",
@@ -14,12 +14,12 @@
     "winusb.dll",
     "ws2_32.dll"
   ],
-  "sourceSha256": "ae1137e2c676399ab1d75af265a9fff6e69648b4f36c3e9499f2350741e8dd21",
+  "sourceSha256": "e45dd5ca6a18f09957677785bea3d4cbc4cd4474b499ef76109f2f4b5bc64053",
   "target": "x86_64-pc-windows-gnu",
   "profile": "release",
   "embedded": {
-    "crates/probex-targets/boards.json": "b374c9e17bc04532f0bd8a9e12da71f04f7a3f9636b7981cdd62190a7c04fcf7",
-    "crates/probex-targets/xpi_manifest.json": "e010b6ba96c1e898684a0a4fa2a9b05fae776447442e9292d4d35a53ecb5438e",
+    "crates/probex-targets/boards.json": "61e6b33473bfe0d670ade3b941d0e56e6e86201d6ab944ac725f8f049e906693",
+    "crates/probex-targets/xpi_manifest.json": "937bc3e96b7b97454ca214c8d274ad319960aaa598992ebedb2aae6c6c8b1234",
     "crates/probex-targets/xpi-secondary.json": "acdc3b9b2032d67eb8ace2fd2ddca3c910ba90093f3b852bd814f5e1a3b8fc7a",
     "flashloader/unified/manifests/hpm5151.json": "113118a057ca32e161f140d3f13b5281816b6b6e29d650d21c58e883df089765",
     "flashloader/unified/hpm_xpi_flash.bin": "2293508c0693867bcba9170ac9d3fd10bee033082cf8e635ef52334fb6d71fdf",

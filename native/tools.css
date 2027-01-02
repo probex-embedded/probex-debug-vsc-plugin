@@ -312,3 +312,4 @@ button.secondary{border-color:var(--border);color:var(--text);border-radius:3px}
 @media (prefers-reduced-motion:no-preference) {
   :is(.pxi-bar,.li-bar,.scope-tools) button,button.primary,button.secondary { transition:background-color 90ms,color 90ms }
 }
+.panel-head .float-tool{flex:none;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;color:var(--cyan);padding:3px 6px}

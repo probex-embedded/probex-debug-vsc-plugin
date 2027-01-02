@@ -143,7 +143,8 @@ class ProbeClient {
   async call(name,args={},onProgress) {
     if(this.closed)throw this.closed;
     // Stop through the owner so its committed RTT tail reaches the old channel.
-    if(this.scopeOwner && !(name==="periodic_dump" && (args.scope_stream || args.scope_stop))){
+    if(this.scopeOwner && !(name==="periodic_dump" && (args.scope_stream || args.scope_stop)) &&
+        !(name==="rtt" && args.action==="write" && args.scope_write && this.scopeOwner.window?.slots)){
       const error=await this.scopeOwner.drainScope();
       if(error)throw error;
     }
@@ -850,9 +851,11 @@ class Board extends TargetBoard {
     if(/^0x[\da-f]+$/i.test(mask)){
       const bits=BigInt(mask);
       if(bits&CAP_MEMORY_BATCH)capabilities.memory_batch=true;
-      // ProbeX Insight rvCapabilities: caps1 bit 3 and caps2 bits 0–6.
+      // ProbeX Insight rvCapabilities: caps1 bit 3, caps2 bits 0–6 and PX ETH timed slots (12–13).
       const caps2=Number(bits>>64n&0xffffffffn);
-      this.target.rvSampling={periodic:!!(bits&1n<<35n),
+      const scopeTail=process.platform==="linux" && process.arch==="x64";
+      this.target.rvSampling={scopeTail,slots:scopeTail && !!(caps2&4096),
+        wideSlots:scopeTail && (caps2&0x3000)===0x3000,periodic:!!(bits&1n<<35n),
         fixedWordWithRegionFallback:!!(caps2&1),fixedRegions20MHz:!!(caps2&2),
         timerRegions20MHz:!!(caps2&4),pacedRegions:!!(caps2&8),regionRtt:!!(caps2&16),
         frameRtt:!!(caps2&32),busService:!!(caps2&64)};

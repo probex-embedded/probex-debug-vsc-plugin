@@ -30,7 +30,9 @@ class HartLink extends ProbeLink {
         if(name==="breakpoints" && ["set_bp","set_wp"].includes(args.action))
           await port.beforePoint?.();
         for(const peer of link.channels.values()){
-          if(!peer.scopeOwner || peer===port && name==="periodic_dump" && (args.scope_stream || args.scope_stop))continue;
+          if(!peer.scopeOwner || peer===port && (
+              name==="periodic_dump" && (args.scope_stream || args.scope_stop) ||
+              name==="rtt" && args.action==="write" && args.scope_write && peer.scopeOwner.window?.slots))continue;
           const error=await peer.scopeOwner.drainScope();
           if(error)throw error;
         }

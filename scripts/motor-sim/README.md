@@ -129,3 +129,43 @@ node scripts/motor-sim/demo.cjs PXLITE-SERIAL --blind --isolation --model="${MOD
 ```
 
 --isolation 固定按堵转、B 相缺相、负载阶跃、转速振荡、A 相偏置、正常运行的顺序执行。所有模型使用相同顺序，桥接程序不向模型发送顺序或前轮问答。普通 --blind 仍随机排列。复核时应检查第二轮转速恢复、B 相持续为零且 A/C 相有变化，并保留缺少相应波形的记录。
+
+## 独立窗口真机验证
+
+在 Linux X11 桌面上使用 VS Code、Playwright Electron 和本机串号。先确认 PX ETH 连接 HPM5100EVK。脚本只装载 RAM 程序，会重置测试板并启动调试。此处的 HPM5151 构建调整了栈顶，仿真仍按每步 25000 个周期运行。时间间隔使用探针时钟核对。
+
+```sh
+MOTOR_BOARD=hpm5100evk sh scripts/motor-sim/build.sh
+python3 scripts/package-preview.py
+PROBEX_HIL_DESKTOP=1 PROBEX_HIL_PACE=live PROBEX_HIL_PROBE=PXETH-实际串号 node scripts/motor-sim/windows.cjs
+```
+
+脚本使用隔离的 VS Code 配置，在同一会话拆出两个工具，发送 RTT 命令切换 B 相缺相和正常工况，通过关闭窗口与重新停靠两种方式返回。运行目录包含 marks.json、trace.json、result.json 和截图。间隔按相邻窗口首末样本时钟差计算，单位为微秒。窗口编号连续与迟到计数为零不能单独证明采样点等间距。使用 Lite + HPM6E00EVK 时改用默认构建和 PXLITE 串号。
+
+### PX ETH 实验固件的连续采样检查
+
+定时采样实验需要 Linux x64、USB 连接的 PX ETH 和预装的匹配探针固件（本次八通道验证使用 w075edf）。VSIX 不包含该固件，也不会更新探针。Windows 和 macOS 仍使用常规采样路径，RTT 收发可能打断采样。独立窗口和重新停靠不要求实验固件。
+
+使用已有的 outputs/motor-sim/motor-5151.elf 时跳过目标构建。对上面的 windows.cjs 命令增加环境变量 `PROBEX_REQUIRE_SLOTS=1 PROBEX_JTAG_MHZ=20`。测试要求从第一窗到恢复后的最后一窗都使用定时采样，全部相邻点间隔在 180–220 µs，窗内最大相位误差不超过 10 µs。trace.json 每窗记录首尾周期、窗内相邻点间隔极值和相位误差。result.json 单独列出两次指令和四次窗口操作期间的跨窗间隔。时间戳对应探针开始读取的时刻，不能测出目标变量更新时刻或模拟信号的真实相位。
+
+### 八通道和长 RTT 报文
+
+在上面的测试配置中，设定 `PROBEX_WIDE=1` 启用八通道，设定 `PROBEX_SOAK_SECONDS=600` 追加 10 分钟压力测试。样本来源为已核对的原版 motor-5151.elf（指纹 b2e02d38432a）。脚本核对芯片、内存和镜像，使用现有的下行 64 字节 RTT 通道。不要在真实功率级上运行电机仿真测试。以下命令假定已安装 VS Code，Node 可解析 Playwright，已生成 Linux x64 开发包。
+
+```sh
+export PROBEX_HIL_PROBE=PXETH-实际串号 PROBEX_JTAG_MHZ=20 PROBEX_REQUIRE_SLOTS=1 PROBEX_WIDE=1
+PROBEX_SOAK_SECONDS=600 xvfb-run -a -s '-screen 0 1920x1080x24' node scripts/motor-sim/windows.cjs
+PROBEX_HIL_DESKTOP=1 PROBEX_HIL_PACE=live node scripts/motor-sim/windows.cjs
+node scripts/motor-sim/check-wide.cjs /tmp/probex-hil-windows-对应目录
+```
+
+5 kHz、4 kHz 要求所有通道合并为一个连续内存段，2 kHz 最多三个内存段。布局超出预算时使用原有采样路径，可能出现采样间断。通道包括实测和指令三相电流、累计测速脉冲和模式切换计时。八个字位于 0x20006c–0x20008b。5 kHz 指每秒读取 5,000 组，组内各字依次读取。每个显示窗 250 组。探针固件通过能力位 76、77 表示定时采样及扩展宽度。协议沿用 0x2d 模式 4，0x6a 写入最多 63 字节，采样帧中的确认长度表示已提交目标写指针，0xff 表示下行空间不足且没有提交。出现无法确认的写入时不自动重发。
+
+压力段约每秒在 RTT 窗口发送 63 字节，关闭自动换行。原程序只识别单个数字，报文前 62 字节为无数字的填充，最后一字节交替为 0 和 2。每次必须增加 63 个发送字节和 7 个接收字节、匹配 mode 回显，且在回显后出现连续两窗符合预期的三相电流。此检查覆盖长报文传输、跨环回绕和末字节生效，不能证明目标逐字节校验填充内容。commands.jsonl 中的 ms 包含界面输入和轮询时间。check-wide.cjs 只读取本次实测记录，不发起硬件操作。
+
+可用 `PROBEX_COMMAND_INTERVAL_MS=0` 在满足回显及连续两窗检查后立刻触发下一条指令。若仅测量调试适配器吞吐量，在其它调试会话退出后运行下列命令。第一条用同一个适配器会话按 5 kHz 采八通道，收到回显后立即发送下一条，不经过 VS Code 界面。第二条将最后一个变量替换为 motor_iq_ma，在三个内存段上按 2 kHz 检查。每次启动都会在 RAM 重新装载相同程序。日志目录在正常结束后输出，pressure.json 记录每次提交和收到回显的耗时、模式及窗口号。
+
+```sh
+PROBEX_BURST_SECONDS=600 node scripts/motor-sim/rtt-pressure.cjs
+PROBEX_BURST_SECONDS=10 node scripts/motor-sim/rtt-pressure.cjs three-spans
+```

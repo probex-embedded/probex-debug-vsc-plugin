@@ -96,7 +96,7 @@ function waveform(result,window,id,variables) {
 }
 // The transport validates sequence and deadlines before releasing a block.
 // Split at display boundaries only, carrying partial windows across USB frames.
-function* streamWindows(block,window){
+function* streamWindows(block,window,final=false){
   const {bytes}=window,stride=8+bytes;
   if(block.started){
     delete window.tail;
@@ -139,6 +139,14 @@ function* streamWindows(block,window){
     yield* contiguousWindows(window,raw,hz,first,block.frame_sets,block.origin,block.arch);
   }
   window.streamOrigin=block.origin;
+  // USB cancellation may end between display windows. Publish only actual
+  // samples from the final epoch; never bridge the RTT transaction.
+  if(final && window.tail?.length){
+    const count=window.tail.length/stride;
+    yield* contiguousWindows({...window,count},Buffer.alloc(0),hz,window.received,[],block.origin,block.arch);
+    delete window.tail;
+    window.frameEnds=[];
+  }
 }
 function* contiguousWindows(window,raw,hz,first,frameSets,epoch,arch){
   const {bytes,count}=window,stride=8+bytes,size=count*stride;

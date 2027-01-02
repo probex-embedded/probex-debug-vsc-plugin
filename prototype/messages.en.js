@@ -3,6 +3,11 @@
 // Source messages are also the Simplified Chinese fallback. Numbered slots are values.
 (function(exports) {
   Object.assign(exports, {
+    "调试状态已改变，未发送 RTT 数据":"Debug state changed. RTT data was not sent.",
+    "独立窗口":"Open in New Window",
+    "重新停靠":"Dock",
+    "已在独立窗口中显示":"Open in another window",
+    "定位窗口":"Focus Window",
     "深海":"Dusk",
     "松林":"Pine",
     "暖纸":"Paper",
@@ -895,6 +900,8 @@
     " 帧": " frames",
     " 窗 · ": " windows · ",
     " 组 · ": " sets · ",
+    "跨窗间隔": "Window boundaries",
+    "最大 {0} µs · 超差 {1}/{2}": "Max {0} µs · Out of tolerance {1}/{2}",
     " Hz · 迟到 ": " Hz · Late ",
     "未采集": "Not captured",
     "未选择通道": "No channels selected",

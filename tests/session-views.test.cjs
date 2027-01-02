@@ -6,15 +6,14 @@ const fs=require("node:fs"),vm=require("node:vm");
 test("Launching again reopens native Debug and ProbeX without resetting Peripherals",async()=>{
   const calls=[],settings=new Map();
   let open="openOnFirstSessionStart";
-  const vscode={workspace:{getConfiguration:()=>({get:()=>open})},
+  const vscode={window:{registerWebviewViewProvider:()=>({})},workspace:{getConfiguration:()=>({get:()=>open})},
     commands:{executeCommand:async name=>calls.push(name)}};
   const {createRequire}=require("node:module");
   const file=require.resolve("../native/views.cjs");
   const local=createRequire(file),mod={};
   vm.runInNewContext(fs.readFileSync(file,"utf8"),{module:mod,require:id=>id==="vscode"?vscode:local(id)});
-  const views=Object.create(mod.exports.Views.prototype);
-  views.workspaceState={get:k=>settings.get(k),update:(k,v)=>settings.set(k,v)};
-  views.pending={};
+  const views=new mod.exports.Views({subscriptions:[],
+    workspaceState:{get:k=>settings.get(k),update:(k,v)=>settings.set(k,v)}});
   await views.showSession("variables");
   assert.ok(calls.includes("probex.registers.focus"));
   assert.ok(calls.indexOf("probex.registers.focus")<calls.indexOf("probex.assistant.focus"));

@@ -1,3 +1,19 @@
+# ProbeX Debug 0.1.5
+
+## English
+
+- **PX ETH experiment (Linux x64)** — With the matching firmware, sample eight adjacent HPM5151 RAM words at 5 kHz per group while polling core status and sending RTT messages up to 63 bytes. Connection diagnostics now show the maximum interval across windows and the number outside tolerance.
+
+- **Independent windows** — In a hardware session, choose **Open in New Window** on Oscilloscope or SEGGER RTT. Use both alongside the source editor. Choose **Dock** or close the tool window to return it to the ProbeX panel. Moving a tool reuses the session and leaves acquisition running.
+- Preserve the frozen frame, reference trace, cursors, zoom, RTT draft and filters. A host without the window command keeps a separate editor tab.
+
+## 简体中文
+
+- **PX ETH 实验功能（Linux x64）**　配套固件支持 HPM5151 八通道连续采样（相邻变量、每秒 5,000 组），同时读取内核状态和发送最多 63 字节的 RTT 指令。连接诊断显示跨窗最大间隔和超差次数。
+
+- **独立窗口**　在硬件调试时，从示波器和 SEGGER RTT 分别点 **独立窗口**，可同时查看源码、波形和日志。点 **重新停靠** 或关闭对应窗口即可回到底部面板。切换沿用当前调试连接，不重启采集。
+- 重新停靠时保留冻结帧、参考波形、游标、缩放、RTT 草稿和筛选条件。宿主不支持移入新窗口时保留独立编辑器标签页。
+
 # ProbeX Debug 0.1.4
 
 ## English

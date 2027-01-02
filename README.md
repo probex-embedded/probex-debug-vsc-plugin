@@ -6,12 +6,13 @@
 
 - **ProbeX acceleration protocol** — Batch breakpoint operations and let the probe time each sample. Fewer host round trips, with waveform timestamps independent of editor refreshes.
 - **No GDB or GDB server** — The ProbeX runtime and Insight ELF/DWARF engine are built in. Keep your compiler, build system and native VS Code debug controls.
+- **Independent windows** — In a hardware session, choose **Open in New Window** on Oscilloscope or SEGGER RTT. Use both alongside the source editor. Choose **Dock** or close the tool window to return it to the ProbeX panel. Moving a tool reuses the session and leaves acquisition running.
 - **Live observation** — Attach without automatically halting or resetting the target. Plot variables, compare memory and follow RTT logs while firmware runs.
 - **Project integration** — With HPM SDK Explorer, select a sample, board and build type, then press F5. ProbeX finds the built ELF. Standalone projects keep their own launch configuration.
 - **RTOS analysis** — Follow live SystemView over RTT without saving a recording. See when tasks ran, how long they waited and where interrupts took over. Follow a stopped task into its call stack and source.
 - **AI live diagnostics** — Ask the model selected in VS Code Chat to find variables, capture waveforms and check a diagnosis over the active ProbeX connection. ProbeX Debug Notes also supports ACP agents.
 
-**0.1.4** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
+**0.1.5** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS Apple Silicon & Intel · English / 简体中文
 
 > [User Guide](docs/USER_GUIDE.md) · [Marketplace Overview](MARKETPLACE.md) · [Changelog](CHANGELOG.md) · [Target Support & Portability](docs/portability/README.md) · [ACP Integration](docs/acp.md) · [Main Chat hardware validation (中文)](docs/validation/main-chat/README.md)
 

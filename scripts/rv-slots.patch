@@ -1,0 +1,345 @@
+--- a/crates/probex-mcp/src/tools/flash_monitor.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor.rs
+@@ -71,6 +71,7 @@
+                         "enum": ["scan", "channels", "read", "write", "wait_for_pattern"],
+                         "default": "read"
+                     },
++                    "scope_write": {"type":"boolean"},
+                     "session_id": { "type": "integer" },
+                     "start": { "type": ["integer", "string"] },
+                     "length": { "type": ["integer", "string"] },
+@@ -116,6 +117,7 @@
+                     "period_us": { "type": "integer", "default": 1000, "description": "Interval us (0=free-running)" },
+                     "sample_count": { "type": "integer", "default": 64 },
+                     "scope_stream": {"type":"boolean"},
++                    "scope_slots": {"type":"boolean"},
+                     "scope_stop": {"type":"boolean"},
+                     "scope_tail": {"type":"boolean","description":"Include collected RISC-V frames on explicit scope stop."},
+                     "scope_rtt": {"type":"object","required":["control_addr","channel"],
+--- a/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/periodic.rs
+@@ -90,7 +90,7 @@
+                         args.get("scope_rtt").map(|value| {
+                             serde_json::from_value::<probex_core::ArmCaptureRtt>(value.clone())
+                                                                 .map_err(|_| ToolError::invalid_params("Invalid scope RTT configuration"))
+-                        }).transpose()?));
++                        }).transpose()?, args["scope_slots"] == true));
+             }
+             let frames = ctx
+                 .client
+--- a/crates/probex-mcp/src/tools/flash_monitor/rtt.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/rtt.rs
+@@ -357,6 +357,9 @@
+         }
+         "write" => {
+             let data = paths::load_payload_bytes(ctx, args, 1024 * 1024, "RTT payload")?;
++            if args["scope_write"] == true {
++                return super::scope::write(ctx,session_id,channel,data);
++            }
+             let accepted = ctx
+                 .client
+                 .write_rtt(session_id, hart, channel, data.clone())
+--- a/crates/probex-mcp/src/tools/flash_monitor/scope.rs
++++ b/crates/probex-mcp/src/tools/flash_monitor/scope.rs
+@@ -16,7 +16,7 @@
+ #[derive(Clone, PartialEq)]
+ pub(super) enum Route {
+     Arm(u8, u64, ArmPeriodicRegion, Option<probex_core::ArmCaptureRtt>),
+-    Rv(Vec<SampleRegion>, u16, Option<probex_core::ArmCaptureRtt>),
++    Rv(Vec<SampleRegion>, u16, Option<probex_core::ArmCaptureRtt>, bool),
+ }
+ #[derive(Default)]
+ struct Buffer {
+@@ -32,6 +32,7 @@
+     origin: Option<u64>,
+     first_origin: Option<u64>,
+     first: u64,
++    ack: Option<u8>,
+     error: Option<String>,
+ }
+ impl Buffer {
+@@ -53,6 +54,7 @@
+ pub(crate) struct Scope {
+     key: (SessionId, u32, u32, Route),
+     stop: Arc<AtomicBool>,
++    writer: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+     worker: Option<JoinHandle<()>>,
+     buffer: Arc<Mutex<Buffer>>,
+ }
+@@ -91,6 +93,39 @@
+         let _ = self.close();
+     }
+ }
++// One outstanding write on the existing worker. The USB request receipt
++// only confirms queueing. The target cursor commit must arrive on the stream.
++pub(super) fn write(ctx: &mut McpContext, session: SessionId, channel: u8, data: Vec<u8>) -> Result<Value,ToolError> {
++    let n = data.len();
++    if channel != 0 || !(1..=63).contains(&n) {
++        return Err(error("Slot writes require channel zero and 1-63 bytes"));
++    }
++    let scope = ctx.scope.as_mut().filter(|s| s.key.0 == session)
++        .ok_or_else(|| error("No matching capture"))?;
++    let writer = scope.writer.take().ok_or_else(|| error("Slot writer unavailable"))?;
++    writer.try_send(data).map_err(|_|error("Slot worker offline"))?;
++    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
++    while std::time::Instant::now() < deadline {
++        {
++            let mut buffer = scope.buffer.lock().map_err(|_|error("Slot buffer failed"))?;
++            if let Some(ack) = buffer.ack.take() {
++                // 0xff is a definite ring-full rejection. The probe published
++                // no cursor, so a later explicit write can use the same stream.
++                if ack == 0xff {
++                    scope.writer = Some(writer);
++                    return Ok(json!({"session_id":session.0,"channel":channel,"accepted_bytes":0,"offered_bytes":n}));
++                }
++                if usize::from(ack) != n { return Err(error("Unexpected RTT commit length")); }
++                scope.writer = Some(writer);
++                return Ok(json!({"session_id":session.0,"channel":channel,"accepted_bytes":n,"offered_bytes":n}));
++            }
++            if buffer.error.is_some() { break; }
++        }
++        std::thread::sleep(std::time::Duration::from_millis(1));
++    }
++    Err(error("RTT write unconfirmed; no retry, restart capture before sending again"))
++}
++
+ pub(crate) fn finish(ctx: &mut McpContext) -> Result<Vec<u8>, ToolError> {
+     if let Some(mut scope) = ctx.scope.take() {
+         scope.close()?;
+@@ -121,6 +156,8 @@
+         let buffer = Arc::new(Mutex::new(Buffer::default()));
+         let client: RuntimeClient = ctx.client.clone();
+         let (cancel, queue) = (stop.clone(), buffer.clone());
++        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
++        let writer = matches!(route, Route::Rv(_, _, _, true)).then_some(sender);
+         let worker = thread::Builder::new()
+             .name("scope".into())
+             .spawn(move || {
+@@ -177,7 +214,7 @@
+                             true
+                         },
+                     ),
+-                    Route::Rv(regions, samples_per_frame, rtt) => {
++                    Route::Rv(regions, samples_per_frame, rtt, slots) => {
+                         let request = RegionDumpRequest {
+                             regions,
+                             samples_per_frame,
+@@ -185,13 +222,21 @@
+                             sample_count: 0,
+                         };
+                         let width = request.record_bytes();
+-                        let service = rtt.is_some() && period < 1000;
++                        let service = !slots && rtt.is_some() && period < 1000;
+                         let memory = rtt.as_ref().and_then(|cfg| cfg.reads.as_ref())
+                             .map_or(0, |spans| spans.iter().map(|span| usize::from(span.bytes)).sum::<usize>());
+                         let mut after_service = false;
+                         let mut received = 0u64;
+-                        client.region_capture(session, request, cancel, rtt, move |packet, hz, late, bytes, halted| {
++                        client.region_capture(session, request, cancel, rtt, slots.then_some(receiver), move |packet, hz, late, bytes, halted| {
+                             let mut b = sink.lock().unwrap();
++                            let bytes = if slots {
++                                let Some((&accepted, data)) = bytes.split_first() else {
++                                    b.error = Some("Missing slot status".into());
++                                    return false;
++                                };
++                                if accepted != 0 { b.ack = Some(accepted); }
++                                data
++                            } else { bytes };
+                             let (rtt, reads) = bytes.split_at(if halted.is_some() { bytes.len()-memory } else { bytes.len() });
+                             b.rtt.extend_from_slice(rtt);
+                             if !reads.is_empty() { b.memory = reads.to_vec(); }
+@@ -240,6 +285,7 @@
+         ctx.scope = Some(Scope {
+             key,
+             stop,
++            writer,
+             worker: Some(worker),
+             buffer,
+         });
+--- a/crates/probex-mcp/src/tools/mod.rs
++++ b/crates/probex-mcp/src/tools/mod.rs
+@@ -308,6 +308,9 @@
+ }
+-
++
+ pub fn dispatch_tool(ctx: &mut McpContext, name: &str, args: &Value) -> Result<Value, ToolError> {
++    if name == "probex_rtt" && args["action"] == "write" && args["scope_write"] == true {
++        return dispatch_after_drain(ctx, name, args);
++    }
+     // Drain the continuous command before another tool takes the wire.
+     if name != "probex_periodic_dump" || (args["scope_stream"] != true && args["scope_stop"] != true) {
+         let tail = flash_monitor::scope::finish(ctx)?;
+--- a/crates/probex-runtime/src/engine/extensions.rs
++++ b/crates/probex-runtime/src/engine/extensions.rs
+@@ -917,9 +917,9 @@
+                 let _ = respond_to.send(res);
+                 None
+             }
+-            EngineCommand::RegionCapture { request, rtt, mut sink, respond_to } => {
++            EngineCommand::RegionCapture { request, rtt, writes, mut sink, respond_to } => {
+                 // capture_region_packets validates sequence, width and the final CANCEL offset.
+-                let result = self.core_session.capture_region_stream(&request, rtt, |packet, report, bytes, halted| {
++                let result = self.core_session.capture_region_stream(&request, rtt, writes, |packet, report, bytes, halted| {
+                     if packet[6] != probex_core::OP_PERIODIC_REGION_DUMP || packet[7] != 0 {
+                         return Ok(false);
+                     }
+--- a/crates/probex-runtime/src/engine/mod.rs
++++ b/crates/probex-runtime/src/engine/mod.rs
+@@ -830,6 +830,7 @@
+         respond_to: extensions::Resp<probex_core::ArmPeriodicDumpResult>,
+     },
+     RegionCapture {
++        writes: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
+         request: probex_core::RegionDumpRequest,
+         rtt: Option<probex_core::ArmCaptureRtt>,
+         sink: Box<dyn FnMut(Vec<u8>, u32, bool, &[u8], Option<bool>) -> bool + Send>,
+--- a/crates/probex-runtime/src/runtime_ext.rs
++++ b/crates/probex-runtime/src/runtime_ext.rs
+@@ -2811,10 +2811,11 @@
+         &self, session: SessionId, request: RegionDumpRequest,
+         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+         rtt: Option<probex_core::ArmCaptureRtt>,
++        writes: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
+         mut sink: impl FnMut(Vec<u8>, u32, bool, &[u8], Option<bool>) -> bool + Send + 'static,
+     ) -> Result<(), ClientError> {
+         self.continuous_command(session, stop.clone(), |respond_to| EngineCommand::RegionCapture {
+-            request,
++            writes, request,
+             rtt,
+             sink: Box::new(move |packet, hz, late, bytes, halted| {
+                 sink(packet, hz, late, bytes, halted) && !stop.load(Ordering::Acquire)
+--- a/third_party/probex-backend/crates/probex-core/src/session/capture.rs
++++ b/third_party/probex-backend/crates/probex-core/src/session/capture.rs
+@@ -181,11 +181,12 @@
+         req: &RegionDumpRequest,
+         mut deliver: impl FnMut(Vec<u8>, &CaptureReport) -> Result<bool, ProberError>,
+     ) -> Result<CaptureReport, ProberError> {
+-        self.capture_region_stream(req, None, |packet, report, _, _| deliver(packet, report))
++        self.capture_region_stream(req, None, None, |packet, report, _, _| deliver(packet, report))
+     }
+-
++
+     pub fn capture_region_stream(
+         &mut self, req: &RegionDumpRequest, rtt: Option<crate::ArmCaptureRtt>,
++        writes: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
+         mut deliver: impl FnMut(Vec<u8>, &CaptureReport, &[u8], Option<bool>) -> Result<bool, ProberError>,
+     ) -> Result<CaptureReport, ProberError> {
+         let mut payload = req.encode_for(true)?;
+@@ -211,7 +212,14 @@
+             ));
+         }
+         self.dm_info()?;
+-        let service = rtt.is_some() && req.period_us < 1000;
++        let slots = writes.is_some();
++        if slots && !(width <= 32 && (200..=500).contains(&req.period_us) && req.sample_count == 0
++            && rtt.as_ref().is_some_and(|r| r.channel==0 && r.monitor && !r.memory_only && r.reads.is_none())
++            && self.interface_info.as_ref().is_some_and(|i| i.capability_mask() & (1 << 76) != 0
++                && (width == 4 || i.capability_mask() & (1 << 77) != 0))) {
++            return Err(ProberError::Protocol("Timed JTAG slots are unavailable".into()));
++        }
++        let service = !slots && rtt.is_some() && req.period_us < 1000;
+         let bus = rtt.as_ref().is_some_and(|cfg| cfg.reads.is_some());
+         let (plan, memory) = rtt.as_ref().map(|cfg| cfg.plan()).transpose()?.unwrap_or_default();
+         if bus && (!service || width > 64 ||
+@@ -230,7 +238,7 @@
+             } else {
+                 self.region_rtt_route(cfg.control_addr,cfg.channel)?
+             };
+-            payload[2] = if bus { 3 } else if service { 2 } else { 1 };
++            payload[2] = if slots { 4 } else if bus { 3 } else if service { 2 } else { 1 };
+             payload[3] = u8::from(cfg.monitor);
+             route[2..4].copy_from_slice(&(limit as u16).to_le_bytes());
+             payload[14] = (plan.len()/6) as u8;
+@@ -240,7 +248,7 @@
+         let start = Instant::now();
+         let mut report = CaptureReport::default();
+         let mut failure = None;
+-        self.transport.capture_regions(&payload, &mut |mut packet| {
++        self.transport.capture_regions(&payload, writes, &mut |mut packet| {
+             let more = packet.get(1).is_some_and(|f| f & 8 != 0);
+             let mut keep = false;
+             if failure.is_none() {
+@@ -253,10 +261,11 @@
+                     let suffix = packet.get(end..).unwrap_or_default();
+                     let flags = suffix.get(1).copied().unwrap_or(0);
+                     let boundary = flags & 0x40 != 0;
+-                    if suffix.len() < 2 || suffix.len() > 2 + memory + limit ||
+-                        (!service && (boundary || count != 1)) ||
++                    let header = if slots {3} else {2};
++                    if suffix.len() < header || suffix.len() > header + memory + limit ||
++                        (!service && (boundary || (!slots && count != 1))) ||
+                         (service && !boundary && (flags != 0 || suffix.len() != 2)) ||
+-                        usize::from(u16::from_le_bytes([suffix[0],flags]) & 0x3fff) + 2 + if boundary {memory} else {0} != suffix.len() {
++                        usize::from(u16::from_le_bytes([suffix[0],flags]) & 0x3fff) + header + if boundary {memory} else {0} != suffix.len() {
+                         failure = Some(ProberError::Protocol("Invalid region RTT suffix".into()));
+                         report.cancel_requested_at = Some(report.samples);
+                         return false;
+--- a/third_party/probex-backend/crates/probex-core/src/usb.rs
++++ b/third_party/probex-backend/crates/probex-core/src/usb.rs
+@@ -303,6 +303,7 @@
+     fn capture_regions(
+         &mut self,
+         _payload: &[u8],
++        _writes: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
+         _deliver: &mut dyn FnMut(Vec<u8>) -> bool,
+     ) -> Result<(), TransportError> {
+         Err(TransportError::Protocol(
+--- a/third_party/probex-backend/crates/probex-transport-native/src/usb.rs
++++ b/third_party/probex-backend/crates/probex-transport-native/src/usb.rs
+@@ -1083,6 +1083,7 @@
+     fn capture_regions(
+         &mut self,
+         payload: &[u8],
++        writes: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
+         deliver: &mut dyn FnMut(Vec<u8>) -> bool,
+     ) -> Result<(), TransportError> {
+         use probex_core::{CANCEL_MEMORY_STREAM, OP_PERIODIC_REGION_DUMP};
+@@ -1109,18 +1110,27 @@
+             self.write_request_frame(tunnel, payload)?;
+             let mut cancel = None;
+             let mut ended = false;
++            let mut posting = None;
++            let mut stopping = false;
+             loop {
+                 let (packet, flags, key) = read_verified_packet::<_, true>(
+                     &mut self.reader,
+                     self.max_payload,
+                     tunnel,
+                     stream,
+-                    cancel,
++                    posting.or(cancel),
+                 )?;
+                 self.metrics.usb_responses += 1;
+                 self.metrics.rx_frame_bytes += packet.len() as u64;
+                 self.metrics.rx_payload_bytes += (packet.len() - 6) as u64;
+                 if key != stream.1 {
++                    if posting.take().is_some() {
++                        self.pending_tags.retain(|&tag| tag != key);
++                        if flags != 1 || packet.get(7) != Some(&0) {
++                            return Err(TransportError::Protocol("Probe rejected queued RTT write".into()));
++                        }
++                        continue;
++                    }
+                     // A successful 0x16 ends the watch without another 0x2d.
+                     // The caller checks the offset against all preceding data.
+                     if flags != 1 {
+@@ -1143,7 +1153,18 @@
+                     if cancel.is_none() {
+                         break;
+                     }
+-                } else if !keep && cancel.is_none() {
++                } else if cancel.is_none() {
++                    stopping |= !keep;
++                    if posting.is_some() { continue; }
++                    if !stopping {
++                        if let Some(Ok(data)) = writes.as_ref().map(|w| w.try_recv()) {
++                            let mut message = vec![0x6a];
++                            message.extend_from_slice(&data);
++                            posting = Some((0x6a,self.next_tag));
++                            self.write_request_frame(tunnel,&message)?;
++                        }
++                        continue;
++                    }
+                     cancel = Some((CANCEL_MEMORY_STREAM, self.next_tag));
+                     self.write_request_frame(tunnel, &[CANCEL_MEMORY_STREAM])?;
+                 }

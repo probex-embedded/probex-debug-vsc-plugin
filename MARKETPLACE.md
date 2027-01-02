@@ -19,6 +19,7 @@ The tool is read-only. Check that you can share the data with the selected provi
 - **Choose a panel theme.** Follow VS Code or preview Dusk, Pine, Paper and Mist with **ProbeX: Theme / 界面主题**.
 
 - **Debug multiple RISC-V cores.** Launch the primary hart and attach to a secondary hart on the same probe. Switch between independent ELF files, registers, call stacks and Watch values.
+- **Independent windows** — In a hardware session, choose **Open in New Window** on Oscilloscope or SEGGER RTT. Use both alongside the source editor. Choose **Dock** or close the tool window to return it to the ProbeX panel. Moving a tool reuses the session and leaves acquisition running.
 - **Keep sampling while you inspect memory.** The ProbeX acceleration protocol schedules RTT, Live Watch and memory reads between sampling frames on supported probes. Probe timestamps keep waveform measurements independent of UI refresh.
 - **Go from sample to F5.** Choose an example, board and build mode in HPM SDK Explorer. ProbeX builds, finds the ELF and starts debugging. After an edit, use **Build and Restart Debugging**.
 - **Follow the RTOS live.** Open **ProbeX → Timeline** to see task switches, preemption and interrupts as they happen. Zoom in and measure a scheduling delay with two cursors.
@@ -53,7 +54,7 @@ Enable `catchFaults` to decode HFSR and CFSR flags and unwind the exception fram
 
 ![Cortex-M85 HardFault decoded with HFSR/CFSR flags and automatic stack unwind to the faulting instruction](docs/marketplace/hardfault.png)
 
-**0.1.4** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 & x64 · English / 简体中文 · [BSD-3-Clause](LICENSE)
+**0.1.5** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 & x64 · English / 简体中文 · [BSD-3-Clause](LICENSE)
 
 [github.com/probex-embedded](https://github.com/probex-embedded) · [Extension Repo](https://github.com/probex-embedded/probex-debug-vsc-plugin) · [probex-host-tools](https://github.com/probex-embedded/probex-host-tools) · [User Guide](docs/USER_GUIDE.md) · [Target Matrix](docs/portability/README.md) · [ACP Spec](docs/acp.md) · [Changelog](CHANGELOG.md) · [Notices](THIRD_PARTY.md)
 
@@ -82,6 +83,7 @@ Acceleration depends on probe firmware and target support. APv2 hardware-timed s
 - **独立配色。** 默认跟随 VS Code，也可在调试配置页点击 **主题**，预览深海、松林、暖纸和云雾。
 
 - **多核共用一支探针。** 启动 RISC-V 主核后附加副核。切换内核时，ELF、寄存器、调用栈和 Watch 跟随当前会话。
+- **独立窗口**　在硬件调试时，从示波器和 SEGGER RTT 分别点 **独立窗口**，可同时查看源码、波形和日志。点 **重新停靠** 或关闭对应窗口即可回到底部面板。切换沿用当前调试连接，不重启采集。
 - **查看内存时保持连续采样。** 在支持的探针上，ProbeX 自有加速协议在采样帧之间调度 RTT、Live Watch 和内存读取。波形测量使用探针时间戳，不受界面刷新速度影响。
 - **选好示例，按 F5 调试。** 在 HPM SDK Explorer 中切换示例、开发板和构建模式，ProbeX 自动构建、定位 ELF 并下载调试。修改源码后可直接**构建并重启调试**。
 - **实时观察 RTOS 调度。** 打开 **ProbeX → 时间线**，查看任务切换、抢占和中断。放大感兴趣的区间，用双游标测量调度延迟。
@@ -97,7 +99,7 @@ Acceleration depends on probe firmware and target support. APv2 hardware-timed s
 - **分析调度延迟。** 对比任务执行、就绪等待和中断活动，支持 SystemView 录制、回放和 CSV 导出。
 - **按需与 AI 协作。** 将选定的停机现场或时间线区间交给 VS Code 模型或 ACP 智能体分析。本地调试可完全离线使用。
 
-**0.1.4** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 与 x64 · 中英文免重启切换 · [BSD-3-Clause](LICENSE)
+**0.1.5** · VS Code 1.85+ · Windows x64 · Linux x64 · macOS arm64 与 x64 · 中英文免重启切换 · [BSD-3-Clause](LICENSE)
 
 [github.com/probex-embedded](https://github.com/probex-embedded) · [扩展仓库](https://github.com/probex-embedded/probex-debug-vsc-plugin) · [probex-host-tools](https://github.com/probex-embedded/probex-host-tools) · [使用指南](docs/USER_GUIDE.md) · [目标适配矩阵](docs/portability/README.md) · [ACP 规范](docs/acp.md) · [更新记录](CHANGELOG.md) · [第三方声明](THIRD_PARTY.md)
 

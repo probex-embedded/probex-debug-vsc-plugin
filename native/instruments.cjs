@@ -161,6 +161,20 @@ class Instruments {
     return supported && !a.frame && !a.board.points?.size &&
       !a.dataPoints?.active?.size && (!this.traceActive || this.traceRoute && this.busCapable) && !(a.board.link?.ports?.size>1);
   }
+  get timedSlots(){
+    const w=this.window,t=this.target,r=this.data.rtt;
+    // Initial USB firmware profile. Never assume the same wire extension on
+    // another board, on an alias, or when a second reader needs the bus.
+    return !!(w && t.rvSampling?.slots && t.connection?.transport==="jtag" &&
+      t.plan?.chip==="HPM5151" && t.clock>=20 && this.adapter.session.phase==="running" &&
+      (w.bytes===4 || t.rvSampling.wideSlots && w.bytes<=32) &&
+      w.regions.length>0 && w.regions.length<=(w.rate===2000 && t.rvSampling.wideSlots?3:1) &&
+      w.regions.every(({address,length=4})=>address>=0x200000 && address%4===0 && address+length<=0x220000) &&
+      w.rate>=2000 && w.rate<=5000 &&
+      this.rttTerminalReady && !this.traceRoute && !this.pages.size && !this.data.watch.active &&
+      r.upChannel===0 && r.downChannel===0 && r.channels.up.length===1 && r.channels.down.length===1 &&
+      r.up%4===0 && r.down%4===0);
+  }
   get rttTerminalReady(){
     const {rtt}=this.data;
     return rtt.streaming && rtt.ready && rtt.up && rtt.upChannel!=null && !this.mappedRtt;
@@ -202,6 +216,7 @@ class Instruments {
     const {rtt}=this.data,t=this.target,w=this.window;
     if(!this.streamingScope)return;
     const terminal=this.rttTerminalReady;
+    if(this.timedSlots)return {control_addr:rtt.address,channel:0,monitor:true};
     if(this.busCapable && (terminal || !rtt.streaming || this.traceRoute)){
       const rx=this.traceRoute?{control_addr:this.traceRoute.control_addr,channel:this.traceRoute.channel}:
         terminal && {control_addr:rtt.address,channel:rtt.upChannel};
@@ -250,7 +265,9 @@ class Instruments {
   get stopPollDue(){
     if(!this.streamingScope)return true;
     const now=Date.now(),due=this.window.nextStatus??0;
-    if(this.window.producer)return now>=due;
+    // A running report belongs to the current poll. Rendering a backlog
+    // must not turn that report into a second, out-of-band wait_stop.
+    if(this.window.producer)return !this.window.slotRunning && now>=due;
     // Check now if waiting for the next shared slot would miss the halt deadline.
     const next=Math.min(...Array.from(this.pages.values(),p=>p.next),
       this.data.rtt.streaming && !this.pacedRtt?this.nextRtt:Infinity);
@@ -292,14 +309,23 @@ class Instruments {
     window.deadlineCounted=true;
     return true;
   }
-  async drainScope(window=this.window){
+  async drainScope(window=this.window,keepTail=false){
     if(!window?.producer)return this.draining;
     window.producer=false;
+    window.slotRunning=false;
     if(this.board.client.scopeOwner===this)delete this.board.client.scopeOwner;
     delete window.snapshot;
     delete window.latest;
-    this.draining=this.board.client.call("periodic_dump",{regions:window.regions,scope_stop:true})
-      .then(res=>{if(this.current())this.receiveRtt(res?.scope_rtt,window.traceSink)})
+    this.draining=this.board.client.call("periodic_dump",{regions:window.regions,scope_stop:true,
+      ...(keepTail && this.target.rvSampling?.scopeTail && {scope_tail:true})})
+      .then(async res=>{
+        if(!this.current())return;
+        this.receiveRtt(res?.scope_rtt,window.traceSink);
+        if(keepTail && this.window===window && res?.scope_data!=null){
+          await this.consumeStream(window,window.short??window,res,true);
+          if(res.scope_halted)window.nextStatus=0;
+        }
+      })
       .catch(e=>{
         if(this.current()){
           this.receiveRtt(e.receipt?.scope_rtt,window.traceSink);
@@ -512,8 +538,18 @@ class Instruments {
     const bytes=pending?.bytes??(typeof text==="string"?Buffer.from(text):null);
     if(!bytes?.length || bytes.length>rtt.maxWrite)
       throw pxText.error("RTT 通道 {0} 单次发送 1–{1} 字节",index,rtt.maxWrite);
+    // Validate before giving up the wire. A discarded draft never stops a stream.
+    const active=this.window;
+    const resume=active?.producer && this.target.rvSampling?.periodic;
+    const inStream=active?.producer && active.slots && bytes.length<=(this.target.rvSampling?.wideSlots?63:16);
+    if(active?.producer && !inStream){
+      const error=await this.drainScope(active,resume);
+      if(error){this.stopSample();throw error}
+      if(!this.current() || active!==this.window || this.adapter.controlWaiting)
+        throw pxText.error("调试状态已改变，未发送 RTT 数据");
+    }
     const result=await this.board.client.call("rtt",{action:"write",...this.rttPort(),
-      channel:index,data_base64:bytes.toString("base64")});
+      ...(inStream && {scope_write:true}),channel:index,data_base64:bytes.toString("base64")});
     const {accepted_bytes:n=result.confirmed_bytes,channel:written}=result;
     if(!this.current()) return;
     protocol.rttWrites++;
@@ -553,13 +589,15 @@ class Instruments {
     // Allow the pending tagged RTT completion to arrive before polling halt
     // out of band, including at slow group periods.
     const statusInterval=monitorOnly?Math.max(200,100+5*period/1000):200;
-    const routeKey=JSON.stringify(scope_rtt);
+    const slots=stream && this.timedSlots;
+    const routeKey=JSON.stringify([slots,scope_rtt]);
     if(window.producer && (!stream || window.routeKey!==routeKey)){
       const error=await this.drainScope(window);
       if(error)throw error;
     }
     if(this.window!==window)return false;
     if(stream)this.draining=undefined;
+    window.slotRunning=false;
     if(!window.producer){
       window.deadlineCounted=false;
       if(monitorOnly)window.nextStatus=Date.now()+statusInterval;
@@ -568,11 +606,14 @@ class Instruments {
     if(stream){
       this.board.client.scopeOwner=this;
       window.routeKey=routeKey;
+      window.slots=slots;
+      this.data.protocol.scopeSlots=slots;
       window.traceSink=scope_rtt && this.traceRoute?.push;
     }
     const res=await this.board.client.call("periodic_dump",{
       regions,sample_count:count,period_us:period,
       ...(stream && {scope_stream:true,scope_rtt}),
+      ...(slots && {scope_slots:true}),
       // Let STRICT_DUMP choose a frame that fits its negotiated payload and ring.
       samples_per_frame:this.target.connection?.apv2?0:
         Math.min(this.data.sampling?.perFrame?.[rate]??0,stream?Infinity:count),
@@ -585,6 +626,7 @@ class Instruments {
     const received=stream && this.receiveRtt(res.scope_rtt,window.traceSink);
     if(this.window!==window)return false;
     if(stream){
+      window.slotRunning=slots && res.scope_halted===false;
       // A fresh in-band core report replaces the separate status poll.
       // A halt still goes through wait_stop and the normal DAP stop path.
       if(scope_rtt?.monitor && typeof res.scope_halted==="boolean")
@@ -594,22 +636,42 @@ class Instruments {
         if(reads.reduce((n,r)=>n+r.bytes,0)!==data.length)throw Error("Incomplete RAM service response");
         window.snapshot={reads,data,time:Date.now()};
       }
-      let changed=received;
-      for(const batch of streamWindows(res,display)){
-        if(this.window!==window || !this.current())break;
-        await this.publishWindow(batch.captured_sets===display.count?display:
-          {...display,count:batch.captured_sets},batch);
-        changed=true;
-      }
-      window.latest=display.latest;
-      return changed;
+      return await this.consumeStream(window,display,res) || received;
     }
     return this.publishWindow(display,res);
+  }
+
+  async consumeStream(window,display,res,final=false){
+    let changed=false;
+    for(const batch of streamWindows(res,display,final)){
+      if(this.window!==window || !this.current())break;
+      if(changed && (final || window.slots))this.adapter.onChange(this.adapter,"instruments");
+      await this.publishWindow(batch.captured_sets===display.count?display:
+        {...display,count:batch.captured_sets},batch);
+      changed=true;
+    }
+    if(!final)window.latest=display.latest;
+    return changed;
   }
 
   async publishWindow(window,res){
     const {protocol,sampleVariables}=this.data;
     const frame=waveform(res,window,protocol.captures+1,sampleVariables);
+    // Measure consecutive acquisition windows before trigger filtering. Keep
+    // real handoff gaps visible even when the producer has to be restarted.
+    const active=this.window;
+    if(active?.continuous && frame.probe_hz && frame.cycles.length){
+      const previous=active.lastCycle;
+      if(previous==null)delete protocol.boundaries;
+      else {
+        const us=(frame.cycles[0]-previous)*1e6/frame.probe_hz;
+        const b=protocol.boundaries??={count:0,maxUs:0,gaps:0};
+        b.count++;
+        b.maxUs=Math.max(b.maxUs,us);
+        if(Math.abs(us-1e6/window.rate)>1e5/window.rate)b.gaps++;
+      }
+      active.lastCycle=frame.cycles.at(-1);
+    }
     protocol.captures++;
     protocol.samples+=res.captured_sets;
     protocol.lateFrames+=res.late_frames;
@@ -680,7 +742,7 @@ class Instruments {
         if(this.pacedRtt?.reads?.length && !window.snapshot && now<window.nextStatus)return changed;
         const wireDue=(rtt.streaming && !this.pacedRtt && now>=(this.nextRtt??0)) ||
           pages.some(page=>now>=page.next && !readSample?.(page.address,page.length)) ||
-          (this.adapter.session.phase==="running" && now>=window.nextStatus);
+          (this.adapter.session.phase==="running" && !window.slotRunning && now>=window.nextStatus);
         through=wireDue?now+streamPollMs:now;
         if(!wireDue && !memoryDue && !(watch.active && now>=(this.nextWatch??0)))return changed;
         const error=wireDue && await this.drainScope(window);
@@ -748,7 +810,7 @@ class Instruments {
     try {
       // Deliver any acknowledged RTT bytes to the old channel before
       // changing the subscription or issuing an independent transaction.
-      if(this.window?.producer && /^(selectRtt|startRtt|stopRtt|readRtt|sendRtt|peekRtt|sample)$/.test(msg.type))
+      if(this.window?.producer && /^(selectRtt|startRtt|stopRtt|readRtt|peekRtt|sample)$/.test(msg.type))
         if(await this.drainScope())this.stopSample();
       switch(msg.type) {
         case "sample":{
@@ -851,9 +913,16 @@ class Instruments {
         }
         case "stopRam": case "readRam": await this.readPage(msg); break;
         case "sendRtt":{
-          const rtt=d.rtt,prev=rtt.tx;
+          const rtt=d.rtt,prev=rtt.tx,active=this.window;
+          const resume=active?.producer && this.target.rvSampling?.periodic;
           try {await this.writeRtt(msg.text,msg)}
-          finally {if(Number.isSafeInteger(msg.id))rtt.ack={id:msg.id,accepted:rtt.tx-prev}}
+          finally {
+            if(Number.isSafeInteger(msg.id))rtt.ack={id:msg.id,accepted:rtt.tx-prev};
+            // Do not wait for the next UI polling timer. Never repeat the write.
+            if(resume && this.window===active && !active.producer && this.current() &&
+                !a.controlWaiting && active.nextStatus!==0 && this.streamingScope)
+              await this.poll();
+          }
           break;
         }
         case "peekRtt": await this.peekRtt(); break;

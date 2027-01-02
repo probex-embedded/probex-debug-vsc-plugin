@@ -8,7 +8,7 @@
   "keywords": ["ProbeX", "embedded", "Cortex-M", "RISC-V", "RTT", "SystemView", "RTOS", "SWD", "JTAG"],
   "description": "%extension.description%",
   "icon": "native/probex-icon.png",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "preview": false,
   "engines": {
