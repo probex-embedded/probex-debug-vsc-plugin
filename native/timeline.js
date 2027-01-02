@@ -83,7 +83,7 @@ const fit=button("",()=>request(Math.min(...marks),delta()),bar);
 const toggle=button("",()=>{showStats=!showStats;controls();table()},bar);
 const reset=button("",()=>{marks=[];armed=false;updateMeasurement()},bar);
 const delta=()=>Math.abs(marks[0]-marks[1]);
-const colors=["#40baf2","#edac53"];
+const colors=[];
 function controls(){
   measure.textContent=t("测量","Measure");
   measure.title=t("依次点击时间线或事件放置 A、B，拖动游标调整","Click the timeline or events for A and B. Drag markers to adjust.");
@@ -91,7 +91,7 @@ function controls(){
   readout.replaceChildren();
   marks.forEach((value,i)=>{
     const el=button("AB"[i]+" "+formatTime(value),()=>request(value-width()/2,width()),readout);
-    el.style.color=colors[i];
+    el.style.color=i?"var(--amber)":"var(--blue)";
     el.title=t("居中显示游标","Center on cursor");
   });
   if(marks.length===2)readout.append("Δ "+formatTime(delta()));
@@ -203,7 +203,7 @@ overview.tabIndex=0;
 overview.onkeydown=e=>{
   if(e.key==="ArrowLeft" || e.key==="ArrowRight"){e.preventDefault();move(e.key==="ArrowLeft"?-1:1)}
 };
-function drawMarks(h){
+function drawMarks(h,background){
   if(!marks.length)return;
   if(delta()){
     ctx.fillStyle=colors[0];ctx.globalAlpha=.09;
@@ -215,7 +215,7 @@ function drawMarks(h){
     if(v<data.from || v>data.to)return;
     const p=x(v),label=clamp(p-7,left,right-14);
     ctx.fillStyle=colors[i];ctx.fillRect(p,17,1,h);ctx.fillRect(label,2,14,16);
-    ctx.fillStyle="#101820";ctx.fillText("AB"[i],label+3,14);
+    ctx.fillStyle=background;ctx.fillText("AB"[i],label+3,14);
   });
 }
 
@@ -316,6 +316,9 @@ function updateStatus(){
 }
 function draw(){
   if(!data)return;
+  const theme=getComputedStyle(document.body);
+  colors[0]=theme.getPropertyValue("--blue").trim();
+  colors[1]=theme.getPropertyValue("--amber").trim();
   drawOverview();
   const h=topY+lanes.length*rowH+1;
   canvas.style.height=h+"px";
@@ -324,7 +327,7 @@ function draw(){
   canvas.style.width=w+"px";canvas.width=w*ratio;canvas.height=h*ratio;
   ctx.scale(ratio,ratio);
   left=Math.min(164,w*.31);right=w-8;
-  const theme=getComputedStyle(document.body),fg=theme.color;
+  const fg=theme.color;
   const color=(k,fallback)=>theme.getPropertyValue("--vscode-charts-"+k).trim()||fallback;
   const palette=[color("blue","#56a8ed"),color("green","#40bfa2"),color("purple","#b193ea"),color("yellow","#e6b85e")];
   ctx.font="12px "+theme.fontFamily;
@@ -404,7 +407,7 @@ function draw(){
     ctx.fillRect(drag.start,20,drag.end-drag.start,h);ctx.globalAlpha=1;
   }
   if(cursor>=data.from && cursor<=data.to){ctx.fillStyle=fg;ctx.fillRect(x(cursor),21,1,h)}
-  drawMarks(h);
+  drawMarks(h,theme.backgroundColor);
 }
 function detail(e){
   return e.readyUs==null?e.detail:t("就绪至运行 ","Ready to run ")+us(e.readyUs)+"  "+e.detail;
@@ -525,6 +528,6 @@ window.onmessage=({data:m})=>{
   render();
 };
 new ResizeObserver(()=>{if(data){draw();table()}}).observe($("#lanes"));
-new MutationObserver(draw).observe(document.body,{attributes:true,attributeFilter:["class","style"]});
+new MutationObserver(draw).observe(document.body,{attributes:true,attributeFilter:["class","style","data-probex-theme"]});
 probeXLocale.onChange(labels);labels();
 host.postMessage({type:"ready"});

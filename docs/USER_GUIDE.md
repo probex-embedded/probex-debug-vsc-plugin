@@ -4,6 +4,18 @@
 
 With the matching ELF loaded and firmware running, leave the scope idle and ask a tool-capable VS Code Chat model `#probeXLive What is wrong with this motor right now?` See **Output → ProbeX Live** for verified claims. Review data sharing before using the [model and tool options](acp.md).
 
+## 选择 ProbeX 主题
+
+默认跟随 VS Code。点击调试配置页的 **主题**，或按 F1 运行 **ProbeX: Theme / 界面主题**。深色有蓝灰的「深海」和偏绿的「松林」，浅色有米色的「暖纸」和冷灰的「云雾」。用上下键预览，回车保存，Esc 取消。
+
+`probex.theme` 只改变 ProbeX 自有视图的配色。代码编辑器、原生变量树和主 Chat 沿用 VS Code 主题。高对比度模式优先。
+
+## Choose a ProbeX theme
+
+ProbeX follows VS Code by default. Select **Theme** in the debug setup window or run **ProbeX: Theme / 界面主题** from the Command Palette. Preview **Dusk** or **Pine** for dark backgrounds, **Paper** or **Mist** for light backgrounds. Use the arrow keys to preview, Enter to save or Esc to cancel.
+
+The `probex.theme` setting applies to ProbeX views. The editor, native Variables tree and main Chat keep the VS Code theme. High contrast takes priority.
+
 **找回左侧调试栏 / Show the debug sidebar**　打开「运行和调试」(Ctrl+Shift+D / ⇧⌘D)。停在断点后查看变量。识别目标后，可按 F1 运行「ProbeX: 查看外设寄存器（SVD）」。若希望每次启动都自动打开调试栏，将工作区设置 `debug.openDebug` 设为 `openOnSessionStart`。
 
 Open Run and Debug to inspect Variables at a breakpoint. With a target selected, run **ProbeX: Show Peripheral Registers (SVD)**. Set `debug.openDebug` to `openOnSessionStart` to show the sidebar each time.

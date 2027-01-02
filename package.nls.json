@@ -1,4 +1,9 @@
 {
+  "theme.dusk": "Dusk · Dark",
+  "theme.pine": "Pine · Dark",
+  "theme.paper": "Paper · Light",
+  "theme.mist": "Mist · Light",
+  "theme.description": "Color theme for ProbeX views. Follows VS Code by default and always respects high contrast.",
   "debugger.cmsisPack": "Local CMSIS device family pack (.pack).",
   "debugger.device": "Device or variant name in the pack (Dname or Dvariant).",
   "debugger.initScript": "Target initialization script run while halted before downloading.",

@@ -37,7 +37,7 @@ function createLiveScope(archive=false){
   const rateText=hz=>hz<1000?hz+" Hz":hz/1000+" kHz";
   const counts=rate=>[64,128,256,512,1024].filter(n=>n<=rate);
   const describe=v=>v.type??"u"+v.size*8;
-  const palette=["var(--cyan)","var(--purple)","#52b9ff","#faab68","#93ce67","#ef759d","#e6cf52","#ab9aff"];
+  const palette=["var(--cyan)","var(--purple)","var(--sky)","var(--orange)","var(--green)","var(--pink)","var(--amber)","var(--indigo)"];
   // Undefined follows automatic selection. Lock a split until the operator
   // changes it or chooses a different set of channels, avoiding layout jitter.
   let splitScale,relative=false;

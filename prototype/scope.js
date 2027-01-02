@@ -2,9 +2,9 @@
 const scope = (() => {
   const embedded=()=>document.body?.classList.contains("native-tools");
   const channels = [
-    {name:"i_meas",get label(){return pxText("实测电流")},color:"#42e0cd",offset:0x40},
-    {name:"i_ref",get label(){return pxText("参考电流")},color:"#ad92ff",offset:0x44},
-    {name:"i_limit",get label(){return pxText("保护阈值")},color:"#ff837e",offset:0x08}
+    {name:"i_meas",get label(){return pxText("实测电流")},color:"var(--cyan)",offset:0x40},
+    {name:"i_ref",get label(){return pxText("参考电流")},color:"var(--purple)",offset:0x44},
+    {name:"i_limit",get label(){return pxText("保护阈值")},color:"var(--red)",offset:0x08}
   ];
   let rate=10, selected=[true,true,false], visible=[true,true,false], data=[];
   let trigger={edge:"rise", level:3.2}, span=20, a=12.8, b=null, capture=1;
@@ -83,8 +83,8 @@ const scope = (() => {
       svg+=line(left,y(i),right,y(i),"#30353d")+label(left-9,y(i)+4,i===4?"4 A":i+".0","#929bac","end");
     }
     if(selected[0]){
-      svg+=line(left,y(trigger.level),right,y(trigger.level),"#dc756b","5 5");
-      svg+=label(left+5,y(trigger.level)-5,trigger.level.toFixed(2)+" A","#fa938c","start");
+      svg+=line(left,y(trigger.level),right,y(trigger.level),"var(--red)","5 5");
+      svg+=label(left+5,y(trigger.level)-5,trigger.level.toFixed(2)+" A","var(--red)","start");
     }
     const active=series().filter(c=>visible[c.i]);
     for(const c of [...active].reverse()){
@@ -93,18 +93,18 @@ const scope = (() => {
     }
     for(const t of [b,a]){
       if(!inRange(t)) continue;
-      const color=t===a?"#ffb16b":"#8ec6ff";
+      const color=t===a?"var(--amber)":"var(--blue)";
       svg+=line(x(t),top-6,x(t),base,color,"3 3");
       if (t===a || !inRange(a) || Math.abs(x(t)-x(a))>72)
-        svg+=pin(x(t),base+19,t.toFixed(2)+" ms",t===a?"#533b2a":"#21415c",color);
+        svg+=pin(x(t),base+19,t.toFixed(2)+" ms","var(--bg)",color);
       for(const c of active){
         const v=point(t)[c.i+1], cx=x(t),cy=y(v);
         const isPeak=t===a && c.i===0;
         if (isPeak) {
           svg+=`<circle cx="${cx}" cy="${cy}" r="9" fill="#ffad6a33"/>`;
-          svg+=pin(cx+(cx>right-72?-40:40),Math.max(15,cy-5),v.toFixed(2)+" A","#553c2a",color);
+          svg+=pin(cx+(cx>right-72?-40:40),Math.max(15,cy-5),v.toFixed(2)+" A","var(--bg)",color);
         }
-        svg+=`<circle cx="${cx}" cy="${cy}" r="${isPeak?4:3.5}" fill="${isPeak?color:c.color}" stroke="#191c22" stroke-width="1.5"/>`;
+        svg+=`<circle cx="${cx}" cy="${cy}" r="${isPeak?4:3.5}" fill="${isPeak?color:c.color}" stroke="var(--bg)" stroke-width="1.5"/>`;
       }
     }
     if(hover!==null && inRange(hover)) svg+=line(x(hover),top,x(hover),base,"#a2abb7","2 3");

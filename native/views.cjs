@@ -44,6 +44,7 @@ const layout = {
 
 function mount(root, view, kind, receive, title) {
   language.bind(view,title);
+  const themeAttribute=require("./theme.cjs").bind(view);
   const web = view.webview;
   web.options = { enableScripts: true, localResourceRoots: ["native","prototype"].map(dir=>vscode.Uri.joinPath(root,dir)) };
   const src = p => web.asWebviewUri(vscode.Uri.joinPath(root, ...p.split("/")));
@@ -56,9 +57,9 @@ function mount(root, view, kind, receive, title) {
   web.html = `<!doctype html><html ${language.attributes()}><head>
     <meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src ${web.cspSource} 'unsafe-inline'; font-src ${web.cspSource}; img-src ${web.cspSource} data:">
-    ${css.map(p=>`<link rel="stylesheet" href="${src(p)}">`).join("")}
-    ${["prototype/messages.en.js","prototype/i18n.js",...js].map(p=>`<script defer nonce="${nonce}" src="${src(p)}"></script>`).join("")}
-    </head><body data-logo="${src("native/probex-icon.png")}" class="webview native-${kind}">${body}</body></html>`;
+    ${[...css,"native/theme.css"].map(p=>`<link rel="stylesheet" href="${src(p)}">`).join("")}
+    ${["native/theme.js","prototype/messages.en.js","prototype/i18n.js",...js].map(p=>`<script defer nonce="${nonce}" src="${src(p)}"></script>`).join("")}
+    </head><body ${themeAttribute} data-logo="${src("native/probex-icon.png")}" class="webview native-${kind}">${body}</body></html>`;
 }
 
 class Views {

@@ -210,6 +210,7 @@ function createSetup(context) {
     });
     panel.iconPath = resource("native/probex-icon.png");
     language.bind(panel,()=>pxText("ProbeX · 调试配置"));
+    const themeAttribute=require("./theme.cjs").bind(panel);
     const web = panel.webview;
     const src = path => web.asWebviewUri(resource(path));
     const nonce = randomBytes(16).toString("base64");
@@ -593,6 +594,7 @@ function createSetup(context) {
     }
 
     async function receive(msg) {
+      if(msg.type==="theme")return require("vscode").commands.executeCommand("probex.theme");
       if(msg.type==="language")return require("vscode").commands.executeCommand("probex.language",msg.value);
       if (submitting) return;
       if (msg.type === "cancel") return panel.dispose();
@@ -656,12 +658,14 @@ function createSetup(context) {
       <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${web.cspSource}; style-src ${web.cspSource}; script-src 'nonce-${nonce}'">
       <meta name="viewport" content="width=device-width,initial-scale=1">
       <link rel="stylesheet" href="${src("native/setup.css")}">
+      <link rel="stylesheet" href="${src("native/theme.css")}">
+      <script defer nonce="${nonce}" src="${src("native/theme.js")}"></script>
       <script defer nonce="${nonce}" src="${src("prototype/messages.en.js")}"></script>
       <script defer nonce="${nonce}" src="${src("prototype/i18n.js")}"></script>
       <script defer nonce="${nonce}" src="${src("prototype/icons.js")}"></script>
       <script defer nonce="${nonce}" src="${src("native/segment-view.js")}"></script>
       <script defer nonce="${nonce}" src="${src("native/setup.js")}"></script>
-    </head><body data-logo="${src("native/probex-icon.png")}"><main id="setup" aria-label="${pxText("ProbeX 调试配置")}"></main></body></html>`;
+    </head><body ${themeAttribute} data-logo="${src("native/probex-icon.png")}"><main id="setup" aria-label="${pxText("ProbeX 调试配置")}"></main></body></html>`;
     return promise;
   }
   return {open,reselect:request=>active?.request(request),dispose:()=>active?.panel.dispose()};

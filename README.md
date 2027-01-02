@@ -38,6 +38,12 @@ The tool cannot write, pause or reset the target. Each capture covers a limited 
 
 Capabilities depend on the target, probe firmware and programming algorithm. Live SystemView capture requires instrumentation. Review data and provider before sharing.
 
+## Choose a ProbeX theme
+
+ProbeX follows VS Code by default. Select **Theme** in the debug setup window or run **ProbeX: Theme / 界面主题** from the Command Palette. Preview **Dusk** or **Pine** for dark backgrounds, **Paper** or **Mist** for light backgrounds. Use the arrow keys to preview, Enter to save or Esc to cancel.
+
+The `probex.theme` setting applies to ProbeX views. The editor, native Variables tree and main Chat keep the VS Code theme. High contrast takes priority.
+
 ## Quick Start
 
 1. **Install the Extension**  

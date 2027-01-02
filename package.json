@@ -70,6 +70,14 @@
           },
           "description": "%sourceFileMap%"
         },
+        "probex.theme": {
+          "type": "string",
+          "scope": "application",
+          "default": "auto",
+          "enum": ["auto", "dusk", "pine", "paper", "mist"],
+          "enumItemLabels": ["%language.auto%", "%theme.dusk%", "%theme.pine%", "%theme.paper%", "%theme.mist%"],
+          "description": "%theme.description%"
+        },
         "probex.language": {
           "type": "string",
           "scope": "application",
@@ -185,6 +193,7 @@
       {"command":"probex.viewMemory","category":"ProbeX","title":"%cmd.viewMemory%","icon":"$(table)","enablement":"probex.live"},
       {"command":"probex.viewMemory.en","category":"ProbeX","title":"View in Memory","icon":"$(table)","enablement":"probex.live"},
       {"command":"probex.viewMemory.zh","category":"ProbeX","title":"在内存中查看","icon":"$(table)","enablement":"probex.live"},
+      {"command":"probex.theme","category":"ProbeX","title":"Theme / 界面主题","icon":"$(color-mode)"},
       {"command":"probex.language","category":"ProbeX","title":"Language / 界面语言","icon":"$(globe)"}
     ],
     "menus": {
@@ -318,6 +327,7 @@
         {"command":"probex.insight","when":"view == probex.target && probex.hasImage && config.probex.language == auto","group":"navigation@2"},
         {"command":"probex.insight.en","when":"view == probex.target && probex.hasImage && config.probex.language == en","group":"navigation@2"},
         {"command":"probex.insight.zh","when":"view == probex.target && probex.hasImage && config.probex.language == zh-CN","group":"navigation@2"},
+        {"command":"probex.theme","group":"probex@7","when":"view == probex.instruments || view == probex.target || view == probex.assistant || view == probex.registers || view == probex.peripheralRegisters"},
         {"command":"probex.language","group":"probex@8","when":"view == probex.instruments || view == probex.target || view == probex.assistant || view == probex.registers || view == probex.peripheralRegisters"}
       ],
       "explorer/context": [

@@ -3,6 +3,18 @@
 // Source messages are also the Simplified Chinese fallback. Numbered slots are values.
 (function(exports) {
   Object.assign(exports, {
+    "深海":"Dusk",
+    "松林":"Pine",
+    "暖纸":"Paper",
+    "云雾":"Mist",
+    "使用编辑器配色":"Use editor colors",
+    "深色 · 蓝灰背景":"Dark · Blue grey",
+    "深色 · 松绿色背景":"Dark · Forest green",
+    "浅色 · 暖米色背景":"Light · Warm ivory",
+    "浅色 · 冷灰背景":"Light · Cool grey",
+    "界面主题":"Theme",
+    "主题":"Theme",
+    "上下键预览，回车保存，Esc 取消":"Preview with arrow keys, Enter to save, Esc to cancel",
     "代理默认":"Agent default",
     "VS Code · 自动":"VS Code · Auto",
     "优先使用支持工具调用的 VS Code 模型，不自动切换到 ACP":"Prefer a VS Code model with tool calling. Never switch to ACP automatically.",

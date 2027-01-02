@@ -1,4 +1,9 @@
 {
+  "theme.dusk": "深海 · 深色",
+  "theme.pine": "松林 · 深色",
+  "theme.paper": "暖纸 · 浅色",
+  "theme.mist": "云雾 · 浅色",
+  "theme.description": "ProbeX 自有视图的配色。默认跟随 VS Code，高对比度模式始终优先。",
   "debugger.cmsisPack": "本地 CMSIS 设备支持包（.pack）。",
   "debugger.device": "Pack 中的器件名或变体名（Dname 或 Dvariant）。",
   "debugger.initScript": "下载前在目标停机时运行的初始化脚本。",

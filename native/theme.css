@@ -1,0 +1,123 @@
+/* The editor owns its chrome. Only ProbeX webviews opt into these palettes. */
+body[data-probex-theme="dusk"] {
+  --px-bg:#202933; --px-surface:#283541; --px-field:#1b242e;
+  --px-fg:#dee5ed; --px-dim:#acbdcc; --px-border:#46596b;
+  --px-link:#94c9fc; --px-action:#80b9e7;
+}
+body[data-probex-theme="pine"] {
+  --px-bg:#1d2c2b; --px-surface:#253937; --px-field:#192624;
+  --px-fg:#dce9df; --px-dim:#abc2b9; --px-border:#455d57;
+  --px-link:#87d4bd; --px-action:#8ecab2;
+}
+body[data-probex-theme="paper"] {
+  --px-bg:#f5f0e6; --px-surface:#ede6d9; --px-field:#fbf7ef;
+  --px-fg:#34322f; --px-dim:#635e55; --px-border:#c7bdae;
+  --px-link:#285b84; --px-action:#375f7a;
+}
+body[data-probex-theme="mist"] {
+  --px-bg:#eaf0f4; --px-surface:#dee7ed; --px-field:#f5f8fb;
+  --px-fg:#253748; --px-dim:#4d6171; --px-border:#b4c3d0;
+  --px-link:#245c91; --px-action:#2e6088;
+}
+
+/* Keep the workbench high-contrast colors, even with a saved custom theme. */
+body[data-probex-theme]:not([data-probex-theme="auto"],.vscode-high-contrast,.vscode-high-contrast-light) {
+  --vscode-editor-background:var(--px-bg);
+  --vscode-panel-background:var(--px-bg);
+  --vscode-sideBar-background:var(--px-bg);
+  --vscode-editorWidget-background:var(--px-surface);
+  --vscode-sideBarSectionHeader-background:var(--px-surface);
+  --vscode-menu-background:var(--px-surface);
+  --vscode-dropdown-background:var(--px-field);
+  --vscode-input-background:var(--px-field);
+  --vscode-foreground:var(--px-fg);
+  --vscode-editor-foreground:var(--px-fg);
+  --vscode-sideBar-foreground:var(--px-fg);
+  --vscode-editorWidget-foreground:var(--px-fg);
+  --vscode-dropdown-foreground:var(--px-fg);
+  --vscode-input-foreground:var(--px-fg);
+  --vscode-descriptionForeground:var(--px-dim);
+  --vscode-input-placeholderForeground:var(--px-dim);
+  --vscode-input-border:var(--px-border);
+  --vscode-widget-border:var(--px-border);
+  --vscode-tree-indentGuidesStroke:var(--px-border);
+  --vscode-panel-border:var(--px-border);
+  --vscode-dropdown-border:var(--px-border);
+  --vscode-menu-border:var(--px-border);
+  --vscode-focusBorder:var(--px-link);
+  --vscode-textLink-foreground:var(--px-link);
+  --vscode-button-foreground:var(--px-field);
+  --vscode-button-background:var(--px-action);
+  --vscode-button-hoverBackground:color-mix(in srgb,var(--px-action) 83%,var(--px-fg));
+  --vscode-button-secondaryBackground:var(--px-surface);
+  --vscode-button-secondaryForeground:var(--px-fg);
+  --vscode-button-secondaryHoverBackground:var(--px-hover);
+  --px-hover:color-mix(in srgb,var(--px-fg) 8%,var(--px-bg));
+  --px-selection:color-mix(in srgb,var(--px-link) 16%,var(--px-bg));
+  --vscode-toolbar-hoverBackground:var(--px-hover);
+  --vscode-list-hoverBackground:var(--px-hover);
+  --vscode-toolbar-activeBackground:var(--px-selection);
+  --vscode-list-inactiveSelectionBackground:var(--px-selection);
+  --vscode-list-inactiveSelectionForeground:var(--px-fg);
+  --vscode-list-activeSelectionBackground:var(--px-selection);
+  --vscode-list-activeSelectionForeground:var(--px-fg);
+  --vscode-editor-selectionBackground:var(--px-selection);
+  --vscode-inputOption-activeBackground:var(--px-selection);
+  --vscode-inputOption-activeForeground:var(--px-fg);
+  --vscode-editor-stackFrameHighlightBackground:color-mix(in srgb,var(--amber) 13%,var(--px-bg));
+  --vscode-errorForeground:var(--red);
+  --vscode-editorWarning-foreground:var(--amber);
+  --vscode-debugTokenExpression-value:var(--cyan);
+  --vscode-debugIcon-breakpointForeground:var(--red);
+  --vscode-debugIcon-stepOverForeground:var(--blue);
+  --vscode-charts-blue:var(--sky); --vscode-charts-green:var(--green);
+  --vscode-charts-orange:var(--orange); --vscode-charts-purple:var(--purple);
+  --vscode-charts-red:var(--red); --vscode-charts-yellow:var(--amber);
+}
+
+/* Resolve variables on the body, where VS Code injects the current theme class. */
+body[data-probex-theme]:is(.vscode-light,.vscode-dark,.vscode-high-contrast,.vscode-high-contrast-light) {
+  --bg:var(--vscode-panel-background,var(--vscode-editor-background));
+  --base:var(--vscode-editor-background); --ed:var(--base);
+  --side:var(--vscode-sideBar-background); --secondary:var(--side);
+  --text:var(--vscode-foreground); --muted:var(--vscode-descriptionForeground);
+  --dim:var(--muted); --blue:var(--vscode-textLink-foreground);
+  --border:var(--vscode-panel-border,color-mix(in srgb,var(--text) 18%,transparent));
+  --line:var(--border); --box:var(--vscode-editorWidget-background,var(--base));
+  --surface:var(--box); --pane:var(--surface); --chrome:var(--side);
+  --input:var(--vscode-input-background); --hover:var(--vscode-list-hoverBackground);
+  --active:color-mix(in srgb,var(--blue) 12%,var(--base));
+  --selected:var(--vscode-list-inactiveSelectionBackground,var(--active));
+  --send:var(--vscode-button-background); --bubble:var(--box);
+  --gold:var(--amber); --yellow:var(--amber); --violet:var(--purple);
+  --symbol:var(--purple); --code:var(--cyan); --address:var(--blue);
+  --pc:var(--amber); --literal:var(--green); --instruction-point:var(--orange);
+  --accent:var(--cyan); --line-point:var(--vscode-debugIcon-breakpointForeground,var(--red));
+  --track:color-mix(in srgb,var(--blue) 12%,transparent);
+  color:var(--text);
+}
+body[data-probex-theme]:is(.native-target,.native-ai,.native-registers){--bg:var(--side)}
+body[data-probex-theme].native-asm{--surface:var(--base);--accent:var(--blue)}
+body[data-probex-theme].vscode-dark, body[data-probex-theme].vscode-high-contrast,
+body:is([data-probex-theme="dusk"],[data-probex-theme="pine"]).vscode-light {
+  color-scheme:dark;
+  --sky:#84c4fa; --cyan:#70d7ce; --purple:#c3aafa; --orange:#f3ab7b; --green:#9cd68e;
+  --pink:#f699bd; --amber:#ebc475; --indigo:#a7b5ff; --red:#ff9797;
+}
+body[data-probex-theme="auto"].vscode-light, body[data-probex-theme].vscode-high-contrast-light,
+body:is([data-probex-theme="paper"],[data-probex-theme="mist"]):is(.vscode-dark,.vscode-light) {
+  color-scheme:light;
+  --sky:#135f99; --cyan:#006962; --purple:#64419e; --orange:#99441c; --green:#33682e;
+  --pink:#9b345c; --amber:#805400; --indigo:#414fa8; --red:#a02e39;
+}
+body[data-probex-theme]:is(.vscode-high-contrast,.vscode-high-contrast-light){
+  --cyan:var(--blue);--amber:var(--vscode-editorWarning-foreground,var(--text));
+  --red:var(--vscode-errorForeground);--muted:var(--text);
+}
+body[data-probex-theme] .bar .send:hover:enabled{background:var(--vscode-button-hoverBackground)}
+body[data-probex-theme] .red{color:var(--red)}
+#setup #theme{color:var(--blue);padding:0 6px;flex:none}
+#setup .art{color:var(--blue)}
+#setup .art.ob{color:var(--green)}
+#setup .art.eth{color:var(--purple)}
+#setup .art.lite{color:var(--muted)}

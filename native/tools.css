@@ -42,9 +42,6 @@ button.secondary{border-color:var(--border);color:var(--text);border-radius:3px}
 .scope-caption button{flex-shrink:0}
 #plot svg path[stroke="#2d333c"],#plot svg path[stroke="#30353d"]{stroke:color-mix(in srgb,var(--text) 14%,transparent)}
 #plot svg text:is([fill="#929bac"],[fill="#9199a8"]){fill:var(--muted)}
-.light-theme,.vscode-light #plot,.vscode-high-contrast-light #plot{--graph-cyan:#008376;--graph-purple:#7c4bcd}
-#plot path[stroke="#42e0cd"]{stroke:var(--graph-cyan,#42e0cd)}
-#plot path[stroke="#ad92ff"]{stroke:var(--graph-purple,#ad92ff)}
 .sample-settings,.protocol{padding:8px 14px}
 .sample-toolbar,.protocol-title{margin-bottom:5px}
 .data-table td,.data-table th{padding:4px 7px}

@@ -2,6 +2,7 @@
 
 ## English
 
+- Follow the VS Code theme by default or preview four independent ProbeX palettes with **ProbeX: Theme / 界面主题**. High contrast takes priority.
 - Ask the model selected in VS Code Chat to measure a running target with `#probeXLive`. It can reuse the active connection, find ELF variables, capture up to eight channels per window and request more evidence. `#probeX` still reads cached data.
 - Inspect verified claims in **Output → ProbeX Live**. Motor diagnostics compare commands and feedback in the same window and check speed against tachometer counts. Chat composes its own answer, so check any additional claims against the report.
 - Choose a VS Code model or an ACP agent in Debug Notes. Review the provider before sharing measurements.
@@ -11,6 +12,7 @@
 
 ## 简体中文
 
+- 默认跟随 VS Code 主题，支持独立预览及选择深海、松林、暖纸、云雾四套配色。高对比度模式优先。
 - 在 VS Code 主 Chat 中使用 `#probeXLive`，让所选模型复用当前调试连接，查找 ELF 变量、自选通道、采集波形，必要时补采。每窗最多 8 路。`#probeX` 仍只读缓存。
 - 在 **输出 → ProbeX Live** 查看逐条核验稿。电机诊断会对比同窗指令与反馈，并结合转速和测速计数判断停转。主 Chat 自行撰写回答，额外结论需另行核对。
 - 在调试记录中选择 VS Code 模型或 ACP 代理。分享测量数据前请确认提供方。

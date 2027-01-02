@@ -16,6 +16,8 @@ The tool is read-only. Check that you can share the data with the selected provi
 
 ## Highlights
 
+- **Choose a panel theme.** Follow VS Code or preview Dusk, Pine, Paper and Mist with **ProbeX: Theme / 界面主题**.
+
 - **Debug multiple RISC-V cores.** Launch the primary hart and attach to a secondary hart on the same probe. Switch between independent ELF files, registers, call stacks and Watch values.
 - **Keep sampling while you inspect memory.** The ProbeX acceleration protocol schedules RTT, Live Watch and memory reads between sampling frames on supported probes. Probe timestamps keep waveform measurements independent of UI refresh.
 - **Go from sample to F5.** Choose an example, board and build mode in HPM SDK Explorer. ProbeX builds, finds the ELF and starts debugging. After an edit, use **Build and Restart Debugging**.
@@ -76,6 +78,8 @@ Acceleration depends on probe firmware and target support. APv2 hardware-timed s
 工具只读。请先确认数据可发送给所选模型提供方。使用 `#probeX` 可只读缓存，[调试记录也支持 ACP](docs/acp.md)。
 
 ### 功能亮点
+
+- **独立配色。** 默认跟随 VS Code，也可在调试配置页点击 **主题**，预览深海、松林、暖纸和云雾。
 
 - **多核共用一支探针。** 启动 RISC-V 主核后附加副核。切换内核时，ELF、寄存器、调用栈和 Watch 跟随当前会话。
 - **查看内存时保持连续采样。** 在支持的探针上，ProbeX 自有加速协议在采样帧之间调度 RTT、Live Watch 和内存读取。波形测量使用探针时间戳，不受界面刷新速度影响。

@@ -28,6 +28,7 @@ const { registerChat, chatContext, snapshot } = require("./native/chat.cjs");
 exports.activate = function activate(context) {
   const {window:win,commands,debug,workspace,Uri}=vscode;
   const languageStatus=uiLanguage.activate(vscode,context);
+  require("./native/theme.cjs").activate(vscode,context);
   const setup=createSetup(context);
   const development=context.extensionMode===vscode.ExtensionMode.Development;
   const views=new Views(context,receive);

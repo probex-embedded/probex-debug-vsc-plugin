@@ -175,6 +175,7 @@
       (context.workspace?'<span class="workspace" title="'+esc(context.workspace)+'">'+icon("Folder",14)+esc(context.workspace)+'</span>':"")+
       (!context.allowDemo?"":context.allowHardware?`<div class="segments source" aria-label="${pxText("调试模式")}"><button data-mode="hardware" aria-pressed="${!!live}">${icon("Cable",14)}${result.analysisOnly?pxText(" 设备目录"):pxText(" 真机")}</button><button data-mode="demo" aria-pressed="${!live}">${pxText("{0} 模拟演示",icon("FlaskConical",14))}</button></div>`:
         `<span class="sim">${pxText("{0} 镜像预览",icon("FlaskConical",14))}</span>`)+
+      `<button id="theme" title="${pxText("界面主题")}">${pxText("主题")}</button>`+
       `<select id="language" aria-label="${pxText("ProbeX 界面语言")}" title="${pxText("ProbeX 界面语言")}">`+
       option("auto",pxText("跟随 VS Code"),probeXLocale.preference)+option("zh-CN","简体中文",probeXLocale.preference)+
       option("en","English",probeXLocale.preference)+'</select></header>'+
